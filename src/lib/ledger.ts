@@ -1,4 +1,5 @@
 import { cycleEvents, isSettled, type CycleCashflow } from './budget'
+import { cycleOf, type Cycle, type CycleRuleLike } from './dates'
 import type { Account, Adjustment, Prepayment, Settings, Transfer, YMD } from './types'
 
 /**
@@ -69,4 +70,56 @@ export function expectedBalanceOn(ledger: Ledger, date: YMD): number {
     balance = e.balance
   }
   return balance
+}
+
+/** 入出金の種類（絞り込み用） */
+export type LedgerKind = 'in' | 'out' | 'adjust'
+export const ledgerKind = (e: LedgerEntry): LedgerKind => (e.adjustmentId != null ? 'adjust' : e.amount > 0 ? 'in' : 'out')
+
+/** 給料の期間ごとにまとめた推移 */
+export interface LedgerGroup {
+  /** 期間の開始日（グループの識別に使う） */
+  key: string
+  cycle: Cycle
+  /** 期間内の入出金（日付順） */
+  entries: LedgerEntry[]
+  /** 期間の終わりの残高 */
+  endBalance: number
+  /** 期間内の入金の合計（プラス） */
+  income: number
+  /** 期間内の出金の合計（マイナス） */
+  outgo: number
+  /** 過去の期間 / 今日を含む期間 / これからの期間 */
+  phase: 'past' | 'current' | 'future'
+}
+
+export interface GroupedLedger {
+  /** 残高を入力した時点ですでに残高に含まれている入出金（残高は動かさない）。推移には出すが、まとめて折りたたむ */
+  reflected: LedgerEntry[]
+  groups: LedgerGroup[]
+}
+
+/** 推移を給料の期間ごとにまとめる。見出しに期間の終わりの残高・入金と出金の合計を出して、過去の期間を折りたためるようにする */
+export function groupLedger(ledger: Ledger, rule: CycleRuleLike, today: YMD): GroupedLedger {
+  const reflected = ledger.entries.filter((e) => e.settled)
+  const map = new Map<string, LedgerGroup>()
+  for (const e of ledger.entries) {
+    if (e.settled) continue
+    const cycle = cycleOf(e.date, rule)
+    const g = map.get(cycle.start) ?? {
+      key: cycle.start,
+      cycle,
+      entries: [],
+      endBalance: e.balance,
+      income: 0,
+      outgo: 0,
+      phase: cycle.end < today ? 'past' : cycle.start > today ? 'future' : 'current',
+    }
+    g.entries.push(e)
+    g.endBalance = e.balance
+    if (e.amount > 0) g.income += e.amount
+    else g.outgo += e.amount
+    map.set(cycle.start, g)
+  }
+  return { reflected, groups: [...map.values()].sort((a, b) => a.key.localeCompare(b.key)) }
 }

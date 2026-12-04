@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { cashflowFor, outflows, projectAccounts } from './budget'
 import { cycleOf, shiftCycle } from './dates'
-import { accountLedger, expectedBalanceOn } from './ledger'
+import { accountLedger, expectedBalanceOn, groupLedger, ledgerKind } from './ledger'
 import type { Account, Adjustment, ExtraIncome, PaymentMethod, Settings, Transaction, Transfer } from './types'
 
 const settings = { id: 'main', cycleStartDay: 25, savings: 0 } as Settings
@@ -86,5 +86,51 @@ describe('残高の調整（微調整）', () => {
     const e = ledger.entries.find((x) => x.adjustmentId === 'e')!
     expect(e.settled).toBe(true)
     expect(ledger.entries[ledger.entries.length - 1].balance).toBe(88000)
+  })
+})
+
+describe('推移を給料の期間ごとにまとめる', () => {
+  const { ledger } = build([{ id: 'j', date: '2026-11-03', amount: -1500, accountId: 'a1', memo: '手数料' }])
+
+  it('残高を入力する前の入出金（反映済み）は別にまとめ、残りを給料の期間ごとにまとめる', () => {
+    const { reflected, groups } = groupLedger(ledger, rule, '2026-11-01')
+    expect(reflected.map((e) => e.date)).toEqual(['2026-10-24'])
+    // 10/23〜11/24 の 1 つの期間（10/30・11/2・11/3 の調整・11/5・11/10）
+    expect(groups).toHaveLength(1)
+    expect(groups[0].key).toBe('2026-10-23')
+    expect(groups[0].entries.map((e) => e.date)).toEqual(['2026-10-30', '2026-11-02', '2026-11-03', '2026-11-05', '2026-11-10'])
+  })
+
+  it('見出しの期末残高・入金と出金の合計が、入出金と一致する', () => {
+    const [g] = groupLedger(ledger, rule, '2026-11-01').groups
+    expect(g.endBalance).toBe(88000 - 1500)
+    expect(g.income).toBe(3000 + 10000) // 臨時収入 + 振替の入金
+    expect(g.outgo).toBe(-20000 - 1500 - 5000) // 出金 + 調整 + 出金
+    expect(g.endBalance).toBe(ledger.base.balance + g.income + g.outgo)
+  })
+
+  it('今日を基準に、過去・今の期間・これからの期間に分ける', () => {
+    const phase = (today: string) => groupLedger(ledger, rule, today).groups[0].phase
+    expect(phase('2026-11-01')).toBe('current') // 10/23〜11/24 の中
+    expect(phase('2026-12-01')).toBe('past') // 期間が終わっている
+    expect(phase('2026-10-01')).toBe('future') // まだ始まっていない
+  })
+
+  it('複数の期間に分かれ、期間ごとの期末残高が次の期間へつながる', () => {
+    const flows = outflows('2026-10-27', [bank], [...txs, tx('4', '2026-11-26', 4000)], [], cycles)
+    const cfs = cycles.map((c) => cashflowFor(c, [], [], flows, settings, extras))
+    const l = accountLedger(accounts[0], accounts, cfs, settings, transfers, [])!
+    const groups = groupLedger(l, rule, '2026-11-01').groups
+    expect(groups.map((g) => g.key)).toEqual(['2026-10-23', '2026-11-25'])
+    expect(groups[0].endBalance).toBe(88000)
+    expect(groups[1].entries.map((e) => [e.date, e.balance])).toEqual([['2026-11-26', 84000]])
+    expect(groups[1].endBalance).toBe(84000)
+  })
+
+  it('入出金の種類（入金・出金・調整）を分ける', () => {
+    const kinds = ledger.entries.map((e) => [e.label, ledgerKind(e)])
+    expect(kinds.find(([l]) => l === '臨時収入（還付）')?.[1]).toBe('in')
+    expect(kinds.find(([l]) => l === '残高の調整（手数料）')?.[1]).toBe('adjust')
+    expect(kinds.find(([l]) => String(l).includes('口座引落'))?.[1]).toBe('out')
   })
 })

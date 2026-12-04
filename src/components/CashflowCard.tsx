@@ -13,7 +13,7 @@ import {
   type OutflowItem,
 } from '../lib/budget'
 import { addDays } from 'date-fns'
-import { formatMD, fromYMD, toYMD, todayYMD, type Cycle } from '../lib/dates'
+import { cycleRule, formatMD, fromYMD, toYMD, todayYMD, type Cycle } from '../lib/dates'
 import { accountLedger } from '../lib/ledger'
 import type { Account, Adjustment, ExtraIncome, PaymentMethod, Prepayment, Transaction, Transfer, YMD } from '../lib/types'
 import { yen, type AppData } from '../useData'
@@ -547,6 +547,7 @@ export function CashflowCard({ data, cycles, leadCycles, flows, onEditTx }: Prop
       {ledger && !adjusting && !editingAccount && (
         <LedgerSheet
           ledger={ledger}
+          rule={cycleRule(settings)}
           onClose={() => setLedgerAccountId(null)}
           onAdjust={(initial) => setAdjusting(initial ? (adjustments.find((a) => a.id === initial.id) ?? {}) : {})}
           onEditBalance={() => ledgerAccount && setEditingAccount(ledgerAccount)}

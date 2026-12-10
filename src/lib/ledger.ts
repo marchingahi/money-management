@@ -1,5 +1,5 @@
 import { cycleEvents, isSettled, type CycleCashflow } from './budget'
-import { cycleOf, type Cycle, type CycleRuleLike } from './dates'
+import { cycleOf, formatMD, type Cycle, type CycleRuleLike } from './dates'
 import type { Account, Adjustment, Prepayment, Settings, Transfer, YMD } from './types'
 
 /**
@@ -48,10 +48,14 @@ export function accountLedger(
       if (e.accountId !== account.id) continue
       const settled = isSettled(e, account)
       if (!settled) balance += e.amount
+      // 賞与は、使えるのが次の給料日からなので、口座の計算では、そのサイクルの開始日（e.date）の入金として数える。
+      // 推移の行も、計算と同じ日付・順序に並べ、実際の入金日は名前に添える（日付が食い違うと、各行の残高が合わなく見える）。
+      // 残高に反映済みの行は、残高を動かさないので、実際の入金日のまま
+      const shifted = !settled && e.settleDate != null && e.settleDate !== e.date
       entries.push({
         key: e.key,
-        date: e.settleDate ?? e.date,
-        label: e.label,
+        date: settled ? (e.settleDate ?? e.date) : e.date,
+        label: shifted ? `${e.label}（${formatMD(e.settleDate!).replace(/\(.\)$/, '')}に入金。この日から使える）` : e.label,
         amount: e.amount,
         settled,
         balance,

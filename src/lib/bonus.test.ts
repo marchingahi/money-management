@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { bonusDate, bonusEstimatesFor, bonusFundingStart, bonusKey, fundsCycle, isBonusEstimate } from './bonus'
 import { cashflowFor, cycleEvents, projectAccounts, summarize } from './budget'
 import { cycleOf } from './dates'
+import { accountLedger, expectedBalanceOn, groupLedger } from './ledger'
 import type { Account, ExtraIncome, Member, Settings } from './types'
 
 const settings = { id: 'main', cycleStartDay: 25, savings: 0 } as Settings
@@ -130,5 +131,36 @@ describe('賞与の反映先', () => {
     // 賞与ではない臨時収入は、設定にかかわらず、入金日のサイクルの予算に含まれる
     const plain: ExtraIncome = { id: 'p', date: '2026-12-05', amount: 10000, accountId: 'a1', memo: '' }
     expect(summarize(dec, '2026-12-01', members, [], [], [], settings, dec, [], [], [plain]).extraTotal).toBe(10000)
+  })
+})
+
+describe('口座の残高の推移に出る賞与の行（日付・順序・残高が、計算と合う）', () => {
+  // 妻: 給料日 25 日、手取り見込み 137,329。12/10 に賞与 105,640。口座の残高は 12/4（エポスの引落のあと）に 1,326 と入力
+  const wifeOnly = mk('w', '妻', 'a1', [{ id: 'bw', name: '冬の賞与', month: 12, day: 10, amount: 105640 }])
+  const w = { ...wifeOnly, takeHome: 137329 } as Member
+  const account: Account & { id: string } = { id: 'a1', name: '妻の口座', order: 1, balance: 1326, balanceDate: '2026-12-04' }
+  const cfs = [dec, jan].map((c) => cashflowFor(c, [w], [], [], settings))
+  const ledger = accountLedger(account, [account], cfs, settings)!
+
+  it('賞与の行は、12/25 の給料の行と同じ日（その期間の開始日）に並び、残高の積み上げが行ごとに合う', () => {
+    const active = ledger.entries.filter((e) => !e.settled)
+    expect(active.map((e) => [e.date, e.amount, e.balance])).toEqual([
+      ['2026-12-25', 137329, 1326 + 137329],
+      ['2026-12-25', 105640, 1326 + 137329 + 105640], // 244,295
+    ])
+    expect(active[0].label).toBe('妻の手取り')
+    expect(active[1].label).toBe('妻の冬の賞与（12/10に入金。この日から使える）')
+    // 賞与は二重に入っていない（見込み 1 件だけ）
+    expect(ledger.entries.filter((e) => e.label.includes('賞与'))).toHaveLength(1)
+  })
+
+  it('12/10 時点の予想残高には、まだ賞与も 12/25 の給料も入っていない', () => {
+    expect(expectedBalanceOn(ledger, '2026-12-10')).toBe(1326)
+    expect(expectedBalanceOn(ledger, '2026-12-25')).toBe(1326 + 137329 + 105640)
+  })
+
+  it('期間ごとのまとめでも、賞与と 12/25 の給料は同じ（12/25〜の）期間に入る', () => {
+    const { groups } = groupLedger(ledger, rule, '2026-12-10')
+    expect(groups.map((g) => [g.key, g.entries.length, g.endBalance])).toEqual([['2026-12-25', 2, 1326 + 137329 + 105640]])
   })
 })

@@ -280,3 +280,10 @@ input[type="checkbox"] { width: 20px; height: 20px; padding: 0; flex-shrink: 0; 
 .ledger-group .list { padding: 0 10px; }
 .ledger-group.reflected .ledger-group-head { color: var(--muted); }
 .ledger-today { justify-content: center; padding: 3px 0; font-size: 11px; font-weight: 700; color: var(--accent); border-top: 2px solid var(--accent) !important; }
+
+/* 支払い方法の引落口座（変更日つき） */
+.method-account { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; }
+.method-account label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.method-account .cf-warn { display: flex; flex-direction: column; gap: 8px; }
+.method-account-history { list-style: none; margin: 0; padding: 0; }
+.method-account-history li { display: flex; align-items: center; gap: 8px; padding: 2px 0; }

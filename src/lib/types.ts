@@ -153,6 +153,11 @@ export interface PaymentMethod {
   /** 引落（支払い）口座。未設定なら最初の口座 */
   accountId?: string
   order: number
+  /**
+   * 引落口座を変えた履歴。変更日以降の引落（支払い）から、その口座になる（過去の引落は変わらない）。
+   * 履歴の日付より前は、accountId（最初の口座）。未設定は履歴なし
+   */
+  accountHistory?: { from: YMD; accountId?: string }[]
   /** 口座から自動で用意する「口座引落・振込」の支払い方法（保存しない。設定には出さない） */
   virtual?: boolean
 }

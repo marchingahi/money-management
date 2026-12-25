@@ -1,0 +1,134 @@
+/**
+ * 設計見直し 段階0: 不変条件 I1〜I8（文書 §9.2）。S1〜S10 のどの家計でも成り立つ関係を、現在の実装で確認する。
+ * 成り立たなかったものは、黙って条件を弱めず、`OBSERVED` に「いま観測した事実」として残して報告する。
+ */
+import { describe, expect, it } from 'vitest'
+import { buildAnnualPlan } from '../annualPlan'
+import { billingOf, defaultPaymentMonth } from '../billing'
+import { debitAmount, isSettled, outflowKey } from '../budget'
+import { assemble, eventsOf, snapshot } from './harness'
+import { ALL_SCENARIOS, TODAY, s1, s2, s5, s7 } from './scenarios'
+import type { AppData } from '../../useData'
+
+const eachScenario = describe.each(ALL_SCENARIOS)
+
+eachScenario('%s', (_n, build) => {
+  const data = build()
+  const a = assemble(data, TODAY)
+
+  it('I1 口座の合計は、前の合計 + まだ残高に反映されていない予定の合計で動く。振替は合計を変えない', () => {
+    const events = eventsOf(data, TODAY)
+    const tracked = data.accounts.filter((x) => x.balance != null && x.balanceDate)
+    // lead サイクル（残高入力日より前）は今回のスコープ外。今回・次・次々回の繰越を見る
+    a.carries!.forEach((c, i) => {
+      const pending = events[i].filter((e) => {
+        const acc = tracked.find((t) => t.id === e.accountId)
+        return acc && !isSettled(e, acc)
+      })
+      // 残高入力日がこのサイクル内にある口座は、開始残高 = 入力した残高なので、その前の予定は反映済みで除かれる
+      expect(c.closing - c.opening).toBe(pending.reduce((s, e) => s + e.amount, 0))
+      const transfers = events[i].filter((e) => e.key.startsWith('transfer:'))
+      expect(transfers.reduce((s, e) => s + e.amount, 0)).toBe(0)
+    })
+  })
+
+  it('I2 ホームの引落予定（クレジット）の合計 = 給料ごとの残りのカード請求の合計（今日以降・3サイクルの範囲）', () => {
+    const inRange = a.flows.filter((o) => o.method.kind === 'credit' && o.paymentDate >= TODAY && o.paymentDate <= a.cycles[2].end)
+    const fromCf = a.cfs.flatMap((cf) => cf.cards).filter((o) => o.paymentDate >= TODAY)
+    expect(fromCf.reduce((s, o) => s + o.amount, 0)).toBe(inRange.reduce((s, o) => s + o.amount, 0))
+  })
+
+  it('I3 同じ請求（出金のキー）の金額は、引落予定・給料ごとの残りのどちらでも同じ。確定済みの引落は請求額を超えない', () => {
+    const snap = snapshot(data, TODAY)
+    for (const cf of a.cfs) {
+      for (const o of cf.items) {
+        const same = a.flows.filter((f) => outflowKey(f) === outflowKey(o))
+        expect(same).toHaveLength(1)
+        expect(same[0].amount).toBe(o.amount)
+        const row = snap.billings.find((b) => b[0] === o.paymentDate && b[1] === o.method.name)
+        if (row) expect(row[2]).toBe(o.amount)
+      }
+    }
+    for (const c of a.s.committed) {
+      const flow = a.flows.find((f) => f.method.id === c.method.id && f.paymentDate === c.paymentDate)!
+      expect(c.amount).toBeLessThanOrEqual(debitAmount(flow, data.prepayments))
+    }
+  })
+
+  it('I4 事前支払い: 請求額 = 口座から引き落とされる額 + 事前支払い済みの額（請求が事前支払いより小さい場合を除く）', () => {
+    for (const o of a.flows) {
+      const prepaid = data.prepayments.filter((p) => p.billKey === outflowKey(o)).reduce((s, p) => s + p.amount, 0)
+      if (o.amount >= prepaid) expect(debitAmount(o, data.prepayments) + prepaid).toBe(o.amount)
+      else expect(debitAmount(o, data.prepayments)).toBe(0)
+    }
+  })
+
+  it('I8 カテゴリ・経常/一時・分類の印を変えても、金額・日付・口座の数字は変わらない', () => {
+    const before = snapshot(data, TODAY)
+    const changed: AppData = {
+      ...data,
+      transactions: data.transactions.map((t) => (t.fixedCostId || t.category === '固定費' ? { ...t, nature: 'oneoff' as const } : { ...t, category: '日用品', nature: 'oneoff' as const, catSource: 'rule' as const })),
+    }
+    expect(snapshot(changed, TODAY)).toEqual(before)
+  })
+})
+
+describe('I5 引落月: 名目の支払月（○月払い）と実際の引落日の月が食い違う明細', () => {
+  const mismatches = (data: AppData) =>
+    data.transactions.flatMap((t) => {
+      const m = data.methods.find((x) => x.id === t.methodId)!
+      if (m.kind !== 'credit') return []
+      const nominal = t.paymentMonth ?? defaultPaymentMonth(t.date, m)
+      const actual = billingOf(t.date, m, t.paymentMonth).paymentDate
+      return nominal === actual.slice(0, 7) ? [] : [{ date: t.date, method: m.name, nominal, actual }]
+    })
+
+  it('S1〜S10 のうち食い違うのは、年末に月末払いのカードを使った S7 だけ', () => {
+    for (const [name, build] of ALL_SCENARIOS) {
+      const got = mismatches(build())
+      if (name === 'S7') expect(got).toEqual([{ date: '2026-11-30', method: 'カードZ', nominal: '2026-12', actual: '2027-01-04' }])
+      else expect(got, name).toEqual([])
+    }
+  })
+
+  it('名目の月は休業日で動かず、実際の引落日は動く（設計見直しの「2つの支払月」）', () => {
+    const z = s7().methods.find((m) => m.id === 'z')!
+    expect(defaultPaymentMonth('2026-11-30', z)).toBe('2026-12')
+    expect(billingOf('2026-11-30', z).paymentDate).toBe('2027-01-04')
+  })
+})
+
+describe('I6 要振替: 「振替で補う」の初期値を入れると不足が解消し、出す口座が新たに不足しない', () => {
+  it('S2', () => {
+    const data = s2()
+    const sug = snapshot(data, TODAY).transferSuggestions
+    expect(sug).toHaveLength(1)
+    const applied: AppData = { ...data, transfers: [{ id: 'cover', date: sug[0].date, amount: sug[0].amount, fromAccountId: sug[0].from!, toAccountId: sug[0].to, memo: '' }] }
+    const after = snapshot(applied, TODAY)
+    expect(after.shortages).toEqual([])
+    expect(after.carry.every((c) => c.kind === null)).toBe(true)
+  })
+  it('不足がなければ初期値もない（S1・S5）', () => {
+    expect(snapshot(s1(), TODAY).transferSuggestions).toEqual([])
+    expect(snapshot(s5(), TODAY).transferSuggestions).toEqual([])
+  })
+})
+
+describe('I7 年間計画: 今回〜次々回の行の収入と、カード・口座引落の既知分は、給料ごとの残りと同じ', () => {
+  it.each(ALL_SCENARIOS)('%s', (_n, build) => {
+    const data = build()
+    const a = assemble(data, TODAY)
+    const plan = buildAnnualPlan(data, 2026, TODAY)
+    a.cfs.forEach((cf) => {
+      const row = plan.rows.find((r) => r.cycle.start === cf.cycle.start)!
+      expect(row.salary + row.extra).toBe(cf.income + cf.extraTotal)
+      // 年間計画の固定費・予定の出費・その他（クレジット以外）は、給料ごとの残りの引落のうち、クレジット以外の合計
+      const direct = cf.items.filter((o) => o.method.kind !== 'credit').reduce((s, o) => s + o.amount, 0)
+      expect(row.fixed + row.planned + row.other).toBe(direct + cf.items.filter((o) => o.method.kind === 'credit').flatMap((o) => o.items).filter((i) => i.kind === 'fixed' || i.kind === 'planned').reduce((s, i) => s + i.amount, 0))
+      // カードの既知分（普通の支出）+ カード払いの固定費・予定の出費 = クレジット請求の合計
+      const credit = cf.cards.reduce((s, o) => s + o.amount, 0)
+      const creditFixedPlanned = cf.cards.flatMap((o) => o.items).filter((i) => i.kind === 'fixed' || i.kind === 'planned').reduce((s, i) => s + i.amount, 0)
+      expect(row.cardKnown + creditFixedPlanned).toBe(credit)
+    })
+  })
+})

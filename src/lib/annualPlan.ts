@@ -1,5 +1,6 @@
 import { cashflowFor, inCycle, outflows, type CycleCashflow } from './budget'
-import { cycleInMonth, cycleOf, cycleRule, dayInMonth, nextBusinessDay, shiftCycle, toYMD, type Cycle } from './dates'
+import { cycleInMonth, cycleOf, cycleRule, shiftCycle, type Cycle } from './dates'
+import { paymentDateOfMonth } from './resolveDates'
 import type { PaymentMethod, YMD } from './types'
 import type { AppData } from '../useData'
 
@@ -141,8 +142,10 @@ export function rivoSchedule(method: PaymentMethod): RivoPayment[] {
   for (let n = 0; balance > 0 && n < 600; n++) {
     const amount = Math.min(r.monthly, balance)
     balance -= amount
-    const date = toYMD(nextBusinessDay(dayInMonth(y, m0, method.paymentDay)))
-    out.push({ month: `${y}-${String(m0 + 1).padStart(2, '0')}`, date, amount, balanceAfter: balance })
+    const month = `${y}-${String(m0 + 1).padStart(2, '0')}`
+    // 名目の○月払い（month）と、休業日調整後の実際の引落日（date）は、他の支払いと同じ日付解決で求める
+    const { paymentDate: date } = paymentDateOfMonth(month, method)
+    out.push({ month, date, amount, balanceAfter: balance })
     m0++
     if (m0 > 11) {
       m0 = 0

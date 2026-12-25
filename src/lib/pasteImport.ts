@@ -1,4 +1,4 @@
-import { defaultPaymentMonth } from './billing'
+import { nominalPaymentMonth } from './resolveDates'
 import { classify } from './classify'
 import { normalize, UNCATEGORIZED } from './excelImport'
 import { detectFixedCandidates } from './fixedDetect'
@@ -850,14 +850,14 @@ export function bulkFill(
 
 /** 引落月を直した明細の、計算結果との比較（クレジットのみ。指定が無い・計算と同じなら differs=false） */
 export function paymentMonthInfo(d: Pick<PasteDraft, 'date' | 'paymentMonth'>, method: PaymentMethod) {
-  const calculated = d.date ? defaultPaymentMonth(d.date, method) : null
+  const calculated = d.date ? nominalPaymentMonth(d.date, method) : null
   return { calculated, specified: method.kind === 'credit' ? d.paymentMonth : undefined, differs: method.kind === 'credit' && !!d.paymentMonth && calculated != null && d.paymentMonth !== calculated }
 }
 
 /** 既存の明細の引落月が、貼り付けた明細で指定した引落月と違うなら、更新できる */
 export function canFillPaymentMonth(existing: Pick<Transaction, 'date' | 'paymentMonth'>, d: Pick<PasteDraft, 'paymentMonth'>, method?: PaymentMethod) {
   if (!method || method.kind !== 'credit' || !d.paymentMonth) return false
-  return (existing.paymentMonth ?? defaultPaymentMonth(existing.date, method)) !== d.paymentMonth
+  return (existing.paymentMonth ?? nominalPaymentMonth(existing.date, method)) !== d.paymentMonth
 }
 
 export const PASTE_KEY_PREFIX = 'paste|'

@@ -1,4 +1,4 @@
-import { dayInMonth, fromYMD, nextBusinessDay, toYMD } from './dates'
+import { nominalPaymentMonth, resolveDates } from './resolveDates'
 import type { PaymentMethod, YMD } from './types'
 
 export interface Billing {
@@ -9,17 +9,10 @@ export interface Billing {
 }
 
 /**
- * 利用日と支払い方法から計算した、引落月（'yyyy-MM'）。引落日が休みで翌営業日にずれても、月は支払日の月のまま。
- * クレジット以外は null。paymentMonth を指定しないときの、billingOf と同じ計算。
+ * 利用日と支払い方法から計算した、名目の○月払い（'yyyy-MM'）。引落日が休みで翌営業日にずれても、月は支払日の月のまま。
+ * クレジット以外は null。paymentMonth を指定しないときの、billingOf と同じ計算（実体は resolveDates.ts）。
  */
-export function defaultPaymentMonth(date: YMD, method: PaymentMethod): string | null {
-  if (method.kind !== 'credit') return null
-  const d = fromYMD(date)
-  let closing = dayInMonth(d.getFullYear(), d.getMonth(), method.closingDay)
-  if (d > closing) closing = dayInMonth(d.getFullYear(), d.getMonth() + 1, method.closingDay)
-  const payment = dayInMonth(closing.getFullYear(), closing.getMonth() + method.monthOffset, method.paymentDay)
-  return `${payment.getFullYear()}-${String(payment.getMonth() + 1).padStart(2, '0')}`
-}
+export const defaultPaymentMonth = nominalPaymentMonth
 
 /**
  * 支出の編集画面で保存する引落月。
@@ -38,24 +31,11 @@ export function entryPaymentMonth(
 }
 
 /**
- * 利用日と支払い方法から、締め日と引落日を求める。
+ * 利用日と支払い方法から、締め日と引落日を求める（実体は resolveDates.ts。ここは従来の形の入口）。
  * クレジット以外は利用日にそのままお金が出ていく扱い。
- * paymentMonth（'yyyy-MM'）を指定すると、計算ではなくその月の支払日を引落日とする。
+ * paymentMonth（名目の○月払いの指定）を指定すると、計算ではなくその月の支払日から休業日調整した日を引落日とする。
  */
 export function billingOf(date: YMD, method: PaymentMethod, paymentMonth?: string): Billing {
-  if (method.kind !== 'credit') return { closingDate: date, paymentDate: date }
-
-  let closing: Date
-  let payment: Date
-  if (paymentMonth) {
-    const [y, m] = paymentMonth.split('-').map(Number)
-    payment = dayInMonth(y, m - 1, method.paymentDay)
-    closing = dayInMonth(y, m - 1 - method.monthOffset, method.closingDay)
-  } else {
-    const d = fromYMD(date)
-    closing = dayInMonth(d.getFullYear(), d.getMonth(), method.closingDay)
-    if (d > closing) closing = dayInMonth(d.getFullYear(), d.getMonth() + 1, method.closingDay)
-    payment = dayInMonth(closing.getFullYear(), closing.getMonth() + method.monthOffset, method.paymentDay)
-  }
-  return { closingDate: toYMD(closing), paymentDate: toYMD(nextBusinessDay(payment)) }
+  const { closingDate, paymentDate } = resolveDates(date, method, { paymentMonth })
+  return { closingDate, paymentDate }
 }

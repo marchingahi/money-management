@@ -1,8 +1,8 @@
-import { billingOf } from './billing'
 import { bonusEstimatesFor, fundsCycle } from './bonus'
 import { methodAccountAt } from './methodAccount'
+import { latePosting, outflowKeyOf, resolveDates } from './resolveDates'
 import { plannedStatuses, remainingOf, type PlannedStatus } from './planned'
-import { cycleOf, cycleRule, daysBetween, dayWithinCycle, fromYMD, nextBusinessDay, shiftCycle, toYMD, type Cycle } from './dates'
+import { cycleOf, cycleRule, daysBetween, dayWithinCycle, shiftCycle, type Cycle } from './dates'
 import { FIXED_CATEGORY, type Account, type Adjustment, type ExtraIncome, type Prepayment, type PlannedExpense, type Transfer, type FixedCost, type Income, type Member, type PaymentMethod, type Settings, type Transaction, type YMD } from './types'
 
 export interface FixedStatus {
@@ -75,7 +75,7 @@ export function committedBillings(
   for (const t of txs) {
     const method = byId.get(t.methodId)
     if (!method || method.kind !== 'credit' || t.plannedId != null || t.date >= cycle.start) continue
-    const paymentDate = billingOf(t.date, method, t.paymentMonth).paymentDate
+    const paymentDate = resolveDates(t.date, method, { paymentMonth: t.paymentMonth }).paymentDate
     if (!inCycle(paymentDate, incomeCycle)) continue
     const key = `${method.id}|${paymentDate}`
     const g = groups.get(key) ?? { method, paymentDate, amount: 0 }
@@ -84,7 +84,7 @@ export function committedBillings(
   }
   // 事前に支払い済みの分は、引落がなくなるので差し引く
   for (const g of groups.values()) {
-    const paid = prepayments.filter((p) => p.billKey === `out:${g.method.id}@${g.paymentDate}`).reduce((s, p) => s + p.amount, 0)
+    const paid = prepayments.filter((p) => p.billKey === outflowKeyOf(g.method.id, g.paymentDate)).reduce((s, p) => s + p.amount, 0)
     g.amount = Math.max(g.amount - paid, 0)
   }
   return [...groups.values()]
@@ -244,8 +244,7 @@ export const prepaidFor = (o: Outflow, prepayments: Prepayment[]) =>
 export const debitAmount = (o: Outflow, prepayments: Prepayment[]) => Math.max(o.amount - prepaidFor(o, prepayments), 0)
 
 /** 出金（支払い方法 × 出金日 × 口座の指定）を区別するキー。残高入力日の反映済み指定にも使う */
-export const outflowKey = (o: Outflow) =>
-  `out:${o.method.id}@${o.paymentDate}${o.accountId ? `#${o.accountId}` : ''}`
+export const outflowKey = (o: Outflow) => outflowKeyOf(o.method.id, o.paymentDate, o.accountId)
 export type UpcomingBilling = Outflow
 
 /**
@@ -275,12 +274,8 @@ export function outflows(
   ) => {
     const method = byId.get(methodId)
     if (!method) return
-    const billing = billingOf(date, method, paymentMonth)
-    const { closingDate } = billing
-    let paymentDate = billing.paymentDate
-    // 引落口座を指定した固定費（住宅ローンなど）は口座から引き落とされるので、休業日なら翌営業日になる
-    // （クレジットは引落日の計算で、すでに休業日を翌営業日にしている）
-    if (accountId && method.kind !== 'credit') paymentDate = toYMD(nextBusinessDay(fromYMD(paymentDate)))
+    // 日付の解決は resolveDates に集約（口座指定の固定費は、クレジット以外でも休業日なら翌営業日）
+    const { closingDate, paymentDate } = resolveDates(date, method, { paymentMonth, accountId })
     const key = `${methodId}|${paymentDate}|${accountId ?? ''}`
     const g = groups.get(key) ?? {
       method,
@@ -316,7 +311,7 @@ export function outflows(
   for (const t of txs) if (t.plannedId) paidByPlan.set(t.plannedId, (paidByPlan.get(t.plannedId) ?? 0) + t.amount)
   for (const p of plans) {
     const rest = remainingOf(p, paidByPlan.get(p.id!) ?? 0)
-    if (rest > 0) add(p.date < today ? today : p.date, rest, p.methodId, true, undefined, undefined, undefined, { label: `${p.name}（予定の出費の残り）`, kind: 'planned', oneoff: true })
+    if (rest > 0) add(latePosting(p.date, today), rest, p.methodId, true, undefined, undefined, undefined, { label: `${p.name}（予定の出費の残り）`, kind: 'planned', oneoff: true })
   }
   for (const cycle of cyclesForEstimates) {
     for (const f of fixedStatuses(fixedCosts, txs, cycle)) {

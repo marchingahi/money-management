@@ -1,6 +1,7 @@
 import { useState, type ChangeEvent } from 'react'
 import { repo } from '../repo'
-import { billingOf, defaultPaymentMonth, entryPaymentMonth } from '../lib/billing'
+import { entryPaymentMonth } from '../lib/billing'
+import { nominalPaymentMonth, resolveDates } from '../lib/resolveDates'
 import { formatMD, todayYMD } from '../lib/dates'
 import { recognizeReceipt } from '../lib/receiptOcr'
 import { classify } from '../lib/classify'
@@ -62,8 +63,8 @@ export function EntryForm({ data, initial, onClose }: Props) {
   const method = data.methods.find((m) => m.id === methodId)
   // 引落月の指定。操作していなければ、保存済みの指定を利用日とカードが変わっていない間だけ引き継ぐ。ここで指定・解除もできる
   const paymentMonth = entryPaymentMonth(initial, date, methodId, pmEdit)
-  const calculatedMonth = method && date ? defaultPaymentMonth(date, method) : null
-  const billing = method && date ? billingOf(date, method, paymentMonth) : undefined
+  const calculatedMonth = method && date ? nominalPaymentMonth(date, method) : null
+  const billing = method && date ? resolveDates(date, method, { paymentMonth }) : undefined
   const value = Number(amount.replace(/[^\d]/g, '')) * (refund ? -1 : 1)
   // 分類ルールの提案（保存前の確認）。いまの分類と違うときだけ出す
   const rules = data.settings.classRules ?? []

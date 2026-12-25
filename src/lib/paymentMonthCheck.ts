@@ -1,4 +1,4 @@
-import { defaultPaymentMonth } from './billing'
+import { nominalPaymentMonth } from './resolveDates'
 import type { PaymentMethod, Transaction } from './types'
 
 /**
@@ -39,7 +39,7 @@ export function paymentMonthMismatches<T extends Transaction>(txs: T[], methods:
   for (const tx of txs) {
     const method = byId.get(tx.methodId)
     if (!method || method.kind !== 'credit' || !tx.paymentMonth) continue
-    const calculated = defaultPaymentMonth(tx.date, method)
+    const calculated = nominalPaymentMonth(tx.date, method)
     if (calculated == null || calculated === tx.paymentMonth) continue
     out.push({ tx, method, specified: tx.paymentMonth, calculated, diff: monthsBetween(tx.paymentMonth, calculated) })
   }

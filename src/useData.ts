@@ -1,7 +1,8 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type SyncMeta } from './db'
 import { withAccountMethods } from './lib/accountMethods'
-import type { Account, Adjustment, ExtraIncome, Prepayment, PlannedExpense, Transfer, FixedCost, Income, Member, PaymentMethod, Settings, Transaction } from './lib/types'
+import { withLatestBalance } from './lib/balanceHistory'
+import type { Account, Adjustment, BalanceSnapshot, ExtraIncome, Prepayment, PlannedExpense, Transfer, FixedCost, Income, Member, PaymentMethod, Settings, Transaction } from './lib/types'
 
 type WithId<T> = T & { id: string }
 
@@ -10,6 +11,8 @@ export interface AppData {
   members: WithId<Member>[]
   incomes: WithId<Income>[]
   accounts: WithId<Account>[]
+  /** 口座残高の履歴（確認日ごと）。accounts の現在の残高は、この履歴の最新から求めたもの */
+  balanceSnapshots: WithId<BalanceSnapshot>[]
   transfers: WithId<Transfer>[]
   extraIncomes: WithId<ExtraIncome>[]
   adjustments: WithId<Adjustment>[]
@@ -24,11 +27,12 @@ const alive = <T extends SyncMeta>(rows: T[]) => rows.filter((r) => !r.deleted)
 
 export function useData(): AppData | undefined {
   return useLiveQuery(async () => {
-    const [settings, members, incomes, accounts, transfers, extraIncomes, adjustments, prepayments, planned, methods, fixedCosts, transactions] = await Promise.all([
+    const [settings, members, incomes, accounts, balanceSnapshots, transfers, extraIncomes, adjustments, prepayments, planned, methods, fixedCosts, transactions] = await Promise.all([
       db.settings.get('main'),
       db.members.toArray(),
       db.incomes.toArray(),
       db.accounts.toArray(),
+      db.balanceSnapshots.toArray(),
       db.transfers.toArray(),
       db.extraIncomes.toArray(),
       db.adjustments.toArray(),
@@ -39,11 +43,18 @@ export function useData(): AppData | undefined {
       db.transactions.orderBy('date').reverse().toArray(),
     ])
     if (!settings || settings.deleted) return undefined
+    const snapshots = alive(balanceSnapshots)
+    // 口座の現在の残高は、履歴の最新から求める（履歴がない口座は、口座の項目のまま）
+    const accountList = withLatestBalance(
+      alive(accounts).sort((a, b) => a.order - b.order),
+      snapshots,
+    )
     return {
       settings,
       members: alive(members),
       incomes: alive(incomes),
-      accounts: alive(accounts).sort((a, b) => a.order - b.order),
+      accounts: accountList,
+      balanceSnapshots: snapshots.sort((a, b) => a.date.localeCompare(b.date)),
       transfers: alive(transfers).sort((a, b) => a.date.localeCompare(b.date)),
       extraIncomes: alive(extraIncomes).sort((a, b) => a.date.localeCompare(b.date)),
       adjustments: alive(adjustments).sort((a, b) => a.date.localeCompare(b.date)),
@@ -52,7 +63,7 @@ export function useData(): AppData | undefined {
       // 口座ごとの「口座引落・振込」の支払い方法を加える（口座から直接引き落とされた・振り込んだ支出用）
       methods: withAccountMethods(
         alive(methods).sort((a, b) => a.order - b.order),
-        alive(accounts).sort((a, b) => a.order - b.order),
+        accountList,
       ),
       fixedCosts: alive(fixedCosts),
       transactions: alive(transactions),

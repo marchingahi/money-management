@@ -43,6 +43,7 @@ export function s1(): AppData {
       { id: 'A', name: '給与口座', order: 1, balance: 400000, balanceDate: '2026-11-04' },
       { id: 'B', name: '生活費口座', order: 2, balance: 100000, balanceDate: '2026-11-04' },
     ],
+    balanceSnapshots: [],
     transfers: [],
     extraIncomes: [],
     adjustments: [],

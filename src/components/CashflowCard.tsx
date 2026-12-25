@@ -5,6 +5,8 @@ import {
   shortageKind,
   type AccountEvent,
   type IncomeStatus,
+  billKey as billKeyOf,
+  billKeyMatchesOutflow,
   outflowKey,
   type OutflowItem,
 } from '../lib/budget'
@@ -277,9 +279,10 @@ export function CashflowCard({ data, core, onEditTx }: Props) {
         })}
         {cf.cards.map((o) => {
           const key = outflowKey(o)
-          const mine = prepayments.filter((p) => p.billKey === key)
+          // 事前支払いは、支払い方法 × 名目の○月払いの請求キーで結び付く（引落日が動いても外れない）
+          const mine = prepayments.filter((p) => billKeyMatchesOutflow(p.billKey, o))
           const prepaid = mine.reduce((s, p) => s + p.amount, 0)
-          const bill: BillInfo = { billKey: key, methodName: o.method.name, paymentDate: o.paymentDate, amount: o.amount, paidOthers: prepaid }
+          const bill: BillInfo = { billKey: billKeyOf(o), methodName: o.method.name, paymentDate: o.paymentDate, amount: o.amount, paidOthers: prepaid }
           return (
             <Fragment key={key}>
             <li className={`clickable ${settled(key) ? 'done' : ''}`} onClick={() => toggleRow(key)} aria-expanded={openRows.has(key)}>
@@ -543,7 +546,13 @@ export function CashflowCard({ data, core, onEditTx }: Props) {
       )}
       {ledger && adjusting && <AdjustmentForm ledger={ledger} initial={adjusting} onClose={() => setAdjusting(null)} />}
       {editingAccount && (
-        <BalanceForm account={editingAccount} eventsOn={eventsOn} onClose={() => setEditingAccount(null)} />
+        <BalanceForm
+          // 履歴を直したり削除したりしたあとも、最新の口座の値で履歴を表示する（開いたときのコピーを使わない）
+          account={accounts.find((x) => x.id === editingAccount.id) ?? editingAccount}
+          eventsOn={eventsOn}
+          snapshots={data.balanceSnapshots}
+          onClose={() => setEditingAccount(null)}
+        />
       )}
     </Collapsible>
   )

@@ -122,5 +122,24 @@ export function resolveDates(date: YMD, method: PaymentMethod, opts: ResolveOpti
 export const outflowKeyOf = (methodId: string | undefined, paymentDate: YMD, accountId?: string) =>
   `out:${methodId}@${paymentDate}${accountId ? `#${accountId}` : ''}`
 
+/**
+ * 請求（事前支払いの対象）を区別する、安定したキー。
+ * クレジットは「支払い方法 × 名目の○月払い」（`bill:<支払い方法>@yyyy-MM`）。支払月の指定や休業日の調整で引落日が動いても、
+ * 同じ請求のまま変わらない。口座を指定した固定費の請求は、口座つき（`#<口座>`）で区別する。
+ * クレジット以外（口座引落の固定費など）は、○月払いがないので、従来どおり引落日のキー（`outflowKeyOf`）。
+ */
+export const billKeyOf = (methodId: string | undefined, nominalMonth: string | null | undefined, paymentDate: YMD, accountId?: string) =>
+  nominalMonth ? `bill:${methodId}@${nominalMonth}${accountId ? `#${accountId}` : ''}` : outflowKeyOf(methodId, paymentDate, accountId)
+
+/** 事前支払いの `billKey` が、その請求のものか。新しいキー（○月払い）と、以前の形式のキー（引落日）のどちらでも結び付ける */
+export const billKeyMatches = (key: string, methodId: string | undefined, nominalMonth: string | null | undefined, paymentDate: YMD, accountId?: string) =>
+  key === billKeyOf(methodId, nominalMonth, paymentDate, accountId) || key === outflowKeyOf(methodId, paymentDate, accountId)
+
+/** 以前の形式の請求キー（`out:<支払い方法>@<引落日>[#<口座>]`）を分解する。別の形式なら null */
+export function parseLegacyBillKey(key: string): { methodId: string; paymentDate: YMD; accountId?: string } | null {
+  const m = /^out:(.+)@(\d{4}-\d{2}-\d{2})(?:#(.+))?$/.exec(key)
+  return m ? { methodId: m[1], paymentDate: m[2], ...(m[3] && { accountId: m[3] }) } : null
+}
+
 /** 遅延計上: 予定日を過ぎても払っていない予定の出費は、今日払う見込みとして数える（今日より前の日付を、今日にする） */
 export const latePosting = (date: YMD, today: YMD): YMD => (date < today ? today : date)

@@ -1,7 +1,9 @@
 import Dexie, { type Table } from 'dexie'
+import { missingLegacySnapshots } from './lib/balanceHistory'
 import { convertLegacy, type DataSet, type LegacyData } from './lib/legacy'
+import { migratePrepaymentKeys } from './lib/prepaymentMigration'
 import { SEED_MEMBERS, SEED_METHODS, SEED_SETTINGS } from './lib/seed'
-import type { Account, Adjustment, ExtraIncome, Prepayment, PlannedExpense, Transfer, FixedCost, Income, Member, PaymentMethod, Settings, Transaction } from './lib/types'
+import type { Account, Adjustment, BalanceSnapshot, ExtraIncome, Prepayment, PlannedExpense, Transfer, FixedCost, Income, Member, PaymentMethod, Settings, Transaction } from './lib/types'
 
 /** 同期のためにすべてのレコードが持つ項目 */
 export interface SyncMeta {
@@ -17,13 +19,14 @@ export interface SyncMeta {
 
 type Stored<T> = T & SyncMeta & { id: string }
 
-export const TABLES = ['members', 'incomes', 'accounts', 'transfers', 'extraIncomes', 'adjustments', 'prepayments', 'planned', 'methods', 'fixedCosts', 'transactions', 'settings'] as const
+export const TABLES = ['members', 'incomes', 'accounts', 'balanceSnapshots', 'transfers', 'extraIncomes', 'adjustments', 'prepayments', 'planned', 'methods', 'fixedCosts', 'transactions', 'settings'] as const
 export type TableName = (typeof TABLES)[number]
 
 export interface Records {
   members: Member
   incomes: Income
   accounts: Account
+  balanceSnapshots: BalanceSnapshot
   transfers: Transfer
   extraIncomes: ExtraIncome
   adjustments: Adjustment
@@ -144,6 +147,27 @@ db.version(6).stores({ adjustments: 'id, _dirty, date' })
 // v7: カードの請求の事前の支払い
 db.version(7).stores({ prepayments: 'id, _dirty, paymentDate' })
 
+// v8: 口座残高の履歴。既存の口座残高を最初の履歴に移し、事前支払いの請求キーを「○月払い」基準に付け替える
+db.version(8)
+  .stores({ balanceSnapshots: 'id, _dirty, accountId, date' })
+  .upgrade(async (tx) => {
+    const alive = <T extends { deleted?: number }>(rows: T[]) => rows.filter((r) => !r.deleted)
+    // 口座の残高（確認日が分かるもの）→ 最初の履歴。ID は口座と確認日で決まるので、どの端末で移行しても同じ（重複しない）。
+    // 確認日が分からない残高は、日付を推測せず、移行しない（口座の項目のまま）。変更時刻は最古にして、クラウドの新しいデータを上書きしない
+    const accounts = alive((await tx.table('accounts').toArray()) as (Account & SyncMeta)[])
+    const snaps = missingLegacySnapshots(accounts, [])
+    if (snaps.length) await tx.table('balanceSnapshots').bulkPut(snaps.map((s) => ({ ...s, _dirty: 1, _modifiedAt: 1 })))
+    // 事前支払いの請求キー。付け替えられないものは消さずに残し、結果を記録する（設定の「データ管理」に表示）
+    const methods = alive((await tx.table('methods').toArray()) as (PaymentMethod & SyncMeta)[])
+    const prepayments = alive((await tx.table('prepayments').toArray()) as (Prepayment & SyncMeta & { id: string })[])
+    const result = migratePrepaymentKeys(prepayments, methods)
+    for (const u of result.updated) await tx.table('prepayments').update(u.id, { billKey: u.billKey, _dirty: 1 })
+    await tx.table('meta').put({
+      key: 'prepaymentMigration',
+      value: { at: new Date().toISOString(), migrated: result.updated.length, unresolved: result.unresolved },
+    })
+  })
+
 export interface Backup extends DataSet {
   version: 2
   exportedAt: string
@@ -161,6 +185,7 @@ export async function exportBackup(): Promise<Backup> {
     members: strip(await db.members.toArray()),
     incomes: strip(await db.incomes.toArray()),
     accounts: strip(await db.accounts.toArray()),
+    balanceSnapshots: strip(await db.balanceSnapshots.toArray()),
     transfers: strip(await db.transfers.toArray()),
     extraIncomes: strip(await db.extraIncomes.toArray()),
     adjustments: strip(await db.adjustments.toArray()),
@@ -182,6 +207,8 @@ export function backupToDataSet(raw: unknown): DataSet {
     return {
       ...b,
       accounts: b.accounts ?? [],
+      // 残高の履歴がない頃のバックアップは、口座の残高（balance・balanceDate）が最初の履歴になる（実行時に仮の履歴として扱う）
+      balanceSnapshots: b.balanceSnapshots ?? [],
       transfers: b.transfers ?? [],
       extraIncomes: b.extraIncomes ?? [],
       adjustments: b.adjustments ?? [],

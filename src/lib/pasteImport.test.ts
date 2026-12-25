@@ -1451,3 +1451,97 @@ describe('三井住友カード請求明細形式（確定した請求。B# で�
     expect(detectFormat('2026\n12/13\t****-****-****-0000\t店\t3,000')).toBe('lumine')
   })
 })
+
+describe('三井住友カード請求明細: 先頭の記号が「B#」「#」「なし」で混在する', () => {
+  const HEADER = ['ご利用日\tご利用店名 ※\tご利用金額\t支払区分\t今回回数\tお支払い', '金額\t（お支払い総額）\t（内手数料）\t備考'].join('\n')
+  const USER = '三井 架空\t1234-56**-****-7890'
+  const body = (d: string, store: string, used: string, kubun: string, count: string, pay: string, tail = '') => `${d}\t${store}\t${used}\t${kubun}\t${count}\t${pay}\t\t\t${tail}`
+  const olive = { id: 'olive', name: 'Olive（三井住友）', kind: 'credit', closingDay: 15, paymentDay: 10, monthOffset: 1 } as PaymentMethod
+  // 先頭が「B#」・「#」・記号なし（yy/mm/dd から）の行が混在。店名は架空
+  const MIXED = [
+    `B#\t${body('26/12/20', 'セブン－イレブン', '1,422', '1', '1', '1,422')}`,
+    `#\t${body('26/12/19', 'スターバックス', '3,000', '1', '1', '3,000', '◎')}`,
+    body('26/12/18', 'ドラッグストアＡ', '2,280', '1', '1', '2,280'),
+    `B#\t${body('26/12/17', 'ネットショップＢ', '1,980', '1', '1', '1,980')}`,
+    `#\t${body('26/12/16', '家電店Ｇ', '30,000', '3', '2', '10,000')}`,
+    body('26/12/15', 'OVERSEAS SHOP', '5,100', '1', '1', '5,100') + '\t35.00\tUSD\t142.86\t26/12/01',
+    `C#\t${body('26/12/14', '別の記号の店', '500', '1', '1', '500')}`,
+    `＊\t${body('26/12/13', '全角記号の店', '700', '１', '１', '７００')}`,
+    `B#${body('26/12/12', 'くっついた記号の店', '800', '1', '1', '800')}`,
+  ].join('\n')
+  const TOTAL_N = 1422 + 3000 + 2280 + 1980 + 10000 + 5100 + 500 + 700 + 800 // 25,782
+  const TEXT = `${HEADER}\n${USER}\n${MIXED}\n＜お支払金額総合計＞\t${TOTAL_N.toLocaleString('ja-JP')}\n`
+  const plan = (text: string) => {
+    const p = parseStatement(text)
+    return planPaste(buildDrafts(p.rows, []), olive, [], p.newestFirst)
+  }
+
+  it('記号が混在していても、すべての行を明細として読み取る（合計も一致）', () => {
+    const p = parseStatement(TEXT)
+    expect(p.format).toBe('smbcbill')
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(9)
+    expect(p.rows.reduce((s, r) => s + r.amount, 0)).toBe(TOTAL_N)
+    expect(p.statedTotal).toBe(TOTAL_N)
+  })
+
+  it('店名・金額・支払区分・今回回数・お支払い金額は、記号の有無にかかわらず日付の列を基準に読む', () => {
+    const p = parseStatement(TEXT)
+    const by = (store: string) => p.rows.find((r) => r.store === store)!
+    expect(by('セブン－イレブン')).toMatchObject({ date: '2026-12-20', amount: 1422, payType: '1回払い' })
+    expect(by('スターバックス')).toMatchObject({ date: '2026-12-19', amount: 3000 })
+    expect(by('ドラッグストアＡ')).toMatchObject({ date: '2026-12-18', amount: 2280 })
+    expect(by('家電店Ｇ')).toMatchObject({ amount: 10000, usedAmount: 30000, payType: '支払区分 3・今回回数 2' })
+    expect(by('OVERSEAS SHOP')).toMatchObject({ amount: 5100 })
+    expect(by('全角記号の店')).toMatchObject({ amount: 700, payType: '1回払い' })
+  })
+
+  it('先頭の記号は、店名・メモ・取り込みキーに入らない', () => {
+    const p = parseStatement(TEXT)
+    expect(p.rows.map((r) => r.store)).toEqual(['セブン－イレブン', 'スターバックス', 'ドラッグストアＡ', 'ネットショップＢ', '家電店Ｇ', 'OVERSEAS SHOP', '別の記号の店', '全角記号の店', 'くっついた記号の店'])
+    const out = plan(TEXT)
+    for (const t of out.adds) {
+      expect(t.memo).not.toMatch(/[#＃＊]/)
+      // 取り込みキー末尾の出現順（#1）を除いて、記号を含まない
+      expect(t.importKey!.replace(/#\d+$/, '')).not.toMatch(/[#＃＊]/)
+    }
+    expect(out.adds[0].importKey).toBe('paste|olive|2026-12-20|セブン-イレブン|1422#1')
+    // 記号が違っても同じ明細は同じ取り込みキー（B# と # と記号なしで重複判定が変わらない）
+    const a = plan(`B#\t${body('26/12/20', '店', '100', '1', '1', '100')}`).adds[0].importKey
+    const b = plan(`#\t${body('26/12/20', '店', '100', '1', '1', '100')}`).adds[0].importKey
+    const c = plan(body('26/12/20', '店', '100', '1', '1', '100')).adds[0].importKey
+    expect(a).toBe(b)
+    expect(b).toBe(c)
+  })
+
+  it('記号なしの行だけでも、見出しがあれば請求明細。見出しがなくても、金額・数字・数字の並びで請求明細と判定し、未確定明細と誤判定しない', () => {
+    const noSymbol = [body('26/12/20', '店A', '1,422', '1', '1', '1,422'), body('26/12/19', '店B', '3,000', '1', '1', '3,000')].join('\n')
+    expect(detectFormat(`${HEADER}\n${noSymbol}`)).toBe('smbcbill')
+    expect(detectFormat(noSymbol)).toBe('smbcbill')
+    expect(detectFormat(`#\t${body('26/12/20', '店', '100', '1', '1', '100')}`)).toBe('smbcbill')
+    expect(parseStatement(noSymbol).rows).toHaveLength(2)
+    // 未確定明細（カード・支払区分の文字が入る）は、従来どおり
+    expect(detectFormat('26/12/20\t店\tご本人\t1回払い\t\t27/01\t480\t')).toBe('smbc')
+    expect(parseStatement('26/12/20\t店\tご本人\t1回払い\t\t27/01\t480\t').format).toBe('smbc')
+  })
+
+  it('利用者・カード番号の行を出さない、分割の初期未選択、再貼り付けの重複防止は従来どおり', () => {
+    const p = parseStatement(TEXT)
+    expect(JSON.stringify(p.rows) + JSON.stringify(p.unparsed)).not.toMatch(/三井 架空|1234|7890|\*\*\*\*/)
+    const d = buildDrafts(p.rows, [])
+    expect(d.filter((x) => x.caution).map((x) => x.store)).toEqual(['家電店Ｇ'])
+    const first = plan(TEXT)
+    expect(first.adds).toHaveLength(8)
+    const again = planPaste(buildDrafts(p.rows, first.adds), olive, first.adds, p.newestFirst)
+    expect(again.adds).toHaveLength(0)
+    expect(again.counts.duplicate).toBe(8)
+  })
+
+  it('既存の形式（PayPay・JCB／JAL・イオン・エポス・ルミネ）の判定は変わらない', () => {
+    expect(detectFormat(SAMPLE)).toBe('paypay')
+    expect(detectFormat('2026/12/21\n店\n1回払い\n500円')).toBe('jcb')
+    expect(detectFormat('店名A\n2026年12月19日\n1,062円\n1回\n本人')).toBe('aeon')
+    expect(detectFormat('2026/12/21\t店\t\t－\t290円\t\t')).toBe('epos')
+    expect(detectFormat('2026\n12/13\t****-****-****-0000\t店\t3,000')).toBe('lumine')
+  })
+})

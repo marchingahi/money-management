@@ -13,7 +13,7 @@ import { FIXED_CATEGORY, type CatSource, type ClassRule, type FixedCost, type Na
  *
  * 三井住友カード（Olive）の Web 明細（タブ区切りの表）と、JCB カード W の明細（日付・店名・支払区分・金額の 4 行 1 組）も、
  * イオンカードの明細（店名・利用日・金額・支払回数・利用者の 5 行 1 組）、エポスカードの明細（タブ区切り）、
- * ルミネカードの明細（見出し・日付・金額が途中で改行されるタブ区切り）、三井住友カードの確定請求明細（「B#」で始まるタブ区切り）も、同じ貼り付け欄で自動判定して読み取る。
+ * ルミネカードの明細（見出し・日付・金額が途中で改行されるタブ区切り）、三井住友カードの確定請求明細（先頭が「B#」「#」などの記号、または記号なしで yy/mm/dd から始まるタブ区切り）も、同じ貼り付け欄で自動判定して読み取る。
  *
  * 貼り付けたテキストそのものは保存しない。ここでは解析と、取り込み内容の組み立てだけを行う。
  */
@@ -191,10 +191,42 @@ function looksLikeAeon(text: string): boolean {
  * 先頭が yy/mm/dd でタブ区切りの行があれば三井住友カード、
  * yyyy/mm/dd だけの行があれば JCB／JAL、金額の次の行が支払回数（1回など）ならイオンカード、どれも無ければ PayPay カード（3 行 1 組）とみなす。
  */
+/**
+ * 請求明細の明細行で、日付（yy/mm/dd）の列を探す。日付の前に、「B#」「#」のような短い記号の列（または、日付にくっついた記号）が
+ * 付いていても、付いていなくてもよい。記号は店名・メモ・取り込みキーには入れない。
+ */
+export function locateBillDate(cells: string[]): { index: number; date: string; hasSymbol: boolean } | null {
+  const attached = /^[^\d\s/]{1,3}(\d{2}\/\d{2}\/\d{2})$/
+  for (let k = 0; k < Math.min(cells.length, 3); k++) {
+    const c = squash(cells[k] ?? '')
+    if (SMBC_DATE.test(c)) return { index: k, date: c, hasSymbol: k > 0 }
+    const m = c.match(attached)
+    if (m) return { index: k, date: m[1], hasSymbol: true }
+    // 日付より前の列は、短い記号（数字だけではない 1〜4 文字）だけ
+    if (c.length > 4 || /^\d+$/.test(c)) return null
+  }
+  return null
+}
+
+/** 請求明細らしい行か: 日付の前に記号がある、または日付の後が「店名・ご利用金額・数字・数字」 */
+function looksLikeSmbcBillRow(line: string): boolean {
+  const cells = line.split('\t')
+  const loc = locateBillDate(cells)
+  if (!loc) return false
+  if (loc.hasSymbol) return true
+  const body = cells.slice(loc.index)
+  return parseAmountText(body[2] ?? '') != null && /^\d$/.test(squash(body[3] ?? '')) && /^\d$/.test(squash(body[4] ?? ''))
+}
+
 export function detectFormat(text: string): PasteFormat {
   const lines = text.split(/\r\n|\r|\n/).map((l) => l.normalize('NFKC'))
-  // 三井住友カードの確定請求明細: 「B#」で始まるタブ区切りの行、または見出し（今回回数・お支払い金額）がある
-  if (lines.some((l) => /^\s*B#/i.test(l)) || (squash(lines.join('')).includes('今回回数') && squash(lines.join('')).includes('お支払い金額'))) return 'smbcbill'
+  // 三井住友カードの確定請求明細: 見出し（今回回数・お支払い金額）がある、日付の前に「B#」「#」などの記号がある行がある、
+  // または記号がなくても、ご利用金額・支払区分（数字）・今回回数（数字）が並ぶ行がある（未確定明細は、カード・支払区分の文字が入る）
+  if (
+    (squash(lines.join('')).includes('今回回数') && squash(lines.join('')).includes('お支払い金額')) ||
+    lines.some((l) => looksLikeSmbcBillRow(l))
+  )
+    return 'smbcbill'
   // エポスカードは、取消明細の備考の次の行が日付だけになることがあり、JCB／JAL と見分けがつかないので、先に判定する
   if (looksLikeEpos(lines)) return 'epos'
   if (looksLikeLumine(lines)) return 'lumine'
@@ -465,7 +497,7 @@ const SMBC_BILL_HEADER = squash('ご利用日ご利用店名※ご利用金額�
 
 /**
  * 三井住友カードの確定請求明細。見出し（途中で改行されることがある）→ 利用者名・マスクされたカード番号の行 →
- * 「B#」で始まるタブ区切りの明細（B#・利用日 yy/mm/dd・店名・ご利用金額・支払区分・今回回数・お支払い金額…）→ 「＜お支払金額総合計＞」。
+ * タブ区切りの明細（先頭の記号 B#・#・なし、利用日 yy/mm/dd・店名・ご利用金額・支払区分・今回回数・お支払い金額…）→ 「＜お支払金額総合計＞」。
  * 取り込む金額は、その月に支払う「お支払い金額」。利用者名とカード番号の行は読み飛ばし、保存も表示もしない。
  */
 function parseSmbcBill(text: string): PasteParse {
@@ -477,13 +509,13 @@ function parseSmbcBill(text: string): PasteParse {
     const cells = raw.split('\t').map((c) => squash(c).replace(/※/g, '')).filter((c) => c !== '')
     return cells.length > 0 && cells.every((c) => SMBC_BILL_HEADER.includes(c))
   }
-  const isData = (raw: string) => /^B#/i.test(normalize(raw.split('\t')[0] ?? ''))
+  const isData = (raw: string) => locateBillDate(raw.split('\t')) != null
   const isTotal = (raw: string) => raw.normalize('NFKC').includes('お支払金額総合計')
   const hasCard = (raw: string) => new RegExp(CARD_NUMBER.source).test(raw.normalize('NFKC'))
   // 利用者名・カード番号の行（番号の行と、その直前の名前だけの行）は読み飛ばす
   const skip = new Set<number>()
   lines.forEach((l, i) => {
-    // 明細の行（B#）は、カード番号が含まれていても読み飛ばさない（読めなければ、カード番号を伏せて「解析できなかった行」に出す）
+    // 明細の行は、カード番号が含まれていても読み飛ばさない（読めなければ、カード番号を伏せて「解析できなかった行」に出す）
     if (!hasCard(l.raw) || isData(l.raw)) return
     skip.add(i)
     const prev = lines[i - 1]
@@ -510,9 +542,10 @@ function parseSmbcBill(text: string): PasteParse {
       fail(l)
       continue
     }
+    // 日付の列を基準に読む（先頭の記号の列は、あってもなくても、どんな記号でもよい。記号は取り込み内容に入れない）
     const cells = l.raw.split('\t')
-    const body = [normalize(cells[0]).replace(/^B#\s*/i, ''), ...cells.slice(1)]
-    if (body[0] === '') body.shift()
+    const loc = locateBillDate(cells)!
+    const body = [loc.date, ...cells.slice(loc.index + 1)]
     const dm = squash(body[0] ?? '').match(SMBC_DATE)
     const store = (body[1] ?? '').trim()
     const used = parseAmountText(body[2] ?? '')

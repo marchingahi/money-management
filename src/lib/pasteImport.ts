@@ -10,6 +10,9 @@ import { FIXED_CATEGORY, type PaymentMethod, type Transaction, type YMD } from '
  *   2026年12月22日
  *   200円
  *
+ * 三井住友カード（Olive）の Web 明細（タブ区切りの表）と、JCB カード W の明細（日付・店名・支払区分・金額の 4 行 1 組）も、
+ * 同じ貼り付け欄で自動判定して読み取る。
+ *
  * 貼り付けたテキストそのものは保存しない。ここでは解析と、取り込み内容の組み立てだけを行う。
  */
 
@@ -24,9 +27,19 @@ export interface PasteRow {
   note: string
   date: YMD
   amount: number
+  /** 明細にある引落月（'yyyy-MM'。三井住友カードの「支払予定月」）。あれば貼り付け前の指定より優先する */
+  paymentMonth?: string
+  /** 三井住友カードの「カード」列（ご本人・ご家族など） */
+  card?: string
+  /** 三井住友カードの「支払区分」列（1回払い・分割・リボなど） */
+  payType?: string
 }
 
+export type PasteFormat = 'paypay' | 'smbc' | 'jcb'
+
 export interface PasteParse {
+  /** 自動判定した形式（PayPay カード: 3 行 1 組 / 三井住友カード: タブ区切りの表 / JCB: 4 行 1 組） */
+  format: PasteFormat
   rows: PasteRow[]
   /** 解析できなかった行（捨てずに画面へ出す） */
   unparsed: { line: number; text: string }[]
@@ -74,7 +87,147 @@ export function parseAmountText(s: string): number | undefined {
   return /^-?\d+$/.test(t) ? Number(t) : undefined
 }
 
+/** 三井住友カードの表の見出しに出てくる言葉（途中で改行された見出しも、各行がこれだけで出来ているので無視できる） */
+const SMBC_HEADER_WORDS = new Set(
+  [
+    'ご利用日',
+    'ご利用店名',
+    'カード',
+    '支払区分',
+    '分割',
+    '回数',
+    '分割回数',
+    '支払',
+    '予定月',
+    '支払予定月',
+    'ご利用金額',
+    '（お支払い総額）',
+    'お支払い総額',
+    '（内手数料）',
+    '内手数料',
+    '現地通貨額',
+    '略称',
+    '換算レート',
+    '換算日',
+  ].map((w) => squash(w)),
+)
+
+const SMBC_DATE = /^(\d{2})\/(\d{2})\/(\d{2})$/
+const SMBC_MONTH = /^(\d{2})\/(\d{2})$/
+
+/** JCB の日付行（2026/12/21。後ろに（キャンセル日）などの括弧書きがあってもよい） */
+const JCB_DATE = /^(\d{4})\/(\d{1,2})\/(\d{1,2})(?:\((.*)\))?$/
+const JCB_HEADER_WORDS = new Set(['ご利用日', 'ご利用先など', '支払区分', 'ご利用金額'])
+
+/**
+ * 形式の自動判定。先頭が yy/mm/dd でタブ区切りの行があれば三井住友カード、
+ * yyyy/mm/dd だけの行があれば JCB、どちらも無ければ PayPay カード（3 行 1 組）とみなす。
+ */
+export function detectFormat(text: string): PasteFormat {
+  const lines = text.split(/\r\n|\r|\n/).map((l) => l.normalize('NFKC'))
+  if (lines.some((l) => /^\s*\d{2}\/\d{2}\/\d{2}\t/.test(l))) return 'smbc'
+  if (lines.some((l) => JCB_DATE.test(squash(l)))) return 'jcb'
+  return 'paypay'
+}
+
+const isHeaderLine = (cells: string[]) => {
+  const words = cells.map((c) => squash(c).replace(/※/g, '')).filter((c) => c !== '')
+  return words.length > 0 && words.every((w) => SMBC_HEADER_WORDS.has(w))
+}
+
+function parseSmbc(text: string): PasteParse {
+  const rows: PasteRow[] = []
+  const unparsed: PasteParse['unparsed'] = []
+  text.split(/\r\n|\r|\n/).forEach((raw, i) => {
+    if (raw.trim() === '') return
+    const line = i + 1
+    const cells = raw.split('\t')
+    const head = squash(cells[0] ?? '')
+    const dm = head.match(SMBC_DATE)
+    if (!dm) {
+      if (!isHeaderLine(cells)) unparsed.push({ line, text: raw.replace(/\t+/g, ' ').trim() })
+      return
+    }
+    const fail = () => unparsed.push({ line, text: raw.replace(/\t+/g, ' ').trim() })
+    const [y, mo, d] = [2000 + Number(dm[1]), Number(dm[2]), Number(dm[3])]
+    if (mo < 1 || mo > 12 || d < 1 || d > new Date(y, mo, 0).getDate()) return fail()
+    // 支払予定月（yy/mm）の列を探し、その次の列がご利用金額。海外利用で後ろの列（お支払い総額・現地通貨額など）に値があっても、ご利用金額だけを読む
+    let pmIdx = -1
+    for (let k = 3; k < cells.length; k++) {
+      if (SMBC_MONTH.test(squash(cells[k]))) {
+        pmIdx = k
+        break
+      }
+    }
+    const amountIdx = pmIdx >= 0 ? pmIdx + 1 : 6
+    const amount = parseAmountText(cells[amountIdx] ?? '')
+    const store = (cells[1] ?? '').trim()
+    if (amount == null || store === '') return fail()
+    const pm = pmIdx >= 0 ? squash(cells[pmIdx]).match(SMBC_MONTH) : null
+    const paymentMonth = pm && Number(pm[2]) >= 1 && Number(pm[2]) <= 12 ? `20${pm[1]}-${pm[2]}` : undefined
+    rows.push({
+      line,
+      store,
+      baseStore: store,
+      note: '',
+      date: `${y}-${pad(mo)}-${pad(d)}`,
+      amount,
+      ...(paymentMonth && { paymentMonth }),
+      card: (cells[2] ?? '').trim(),
+      payType: (cells[3] ?? '').trim(),
+    })
+  })
+  const newestFirst = rows.length < 2 || rows[0].date >= rows[rows.length - 1].date
+  return { format: 'smbc', rows, unparsed, newestFirst }
+}
+
+function parseJcb(text: string): PasteParse {
+  const tokens = text
+    .split(/\r\n|\r|\n/)
+    .map((raw, i) => ({ line: i + 1, text: normalize(raw), raw: raw.trim() }))
+    .filter((t) => t.text !== '')
+  const dateOf = (s: string) => {
+    const m = squash(s).match(JCB_DATE)
+    if (!m) return undefined
+    const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])]
+    if (mo < 1 || mo > 12 || d < 1 || d > new Date(y, mo, 0).getDate()) return undefined
+    return { date: `${y}-${pad(mo)}-${pad(d)}` as YMD, note: noteOf(m[4]) }
+  }
+  const rows: PasteRow[] = []
+  const used = new Set<number>()
+  for (let i = 0; i + 3 < tokens.length; i++) {
+    if (used.has(i)) continue
+    const dt = dateOf(tokens[i].text)
+    const store = tokens[i + 1]
+    const payType = tokens[i + 2]
+    const amount = parseAmountLine(tokens[i + 3].text)
+    if (!dt || amount == null) continue
+    // 店名・支払区分の行が、日付や金額そのもの（＝4 行 1 組ではない）ならやり直す
+    const bad = (t: string) => dateOf(t) != null || parseAmountLine(t) != null
+    if (bad(store.text) || bad(payType.text) || [i + 1, i + 2, i + 3].some((k) => used.has(k))) continue
+    rows.push({
+      line: tokens[i].line,
+      store: dt.note ? `${store.raw}（${dt.note}）` : store.raw,
+      baseStore: store.raw,
+      note: dt.note,
+      date: dt.date,
+      amount,
+      payType: payType.raw,
+    })
+    ;[i, i + 1, i + 2, i + 3].forEach((k) => used.add(k))
+  }
+  const unparsed = tokens
+    .filter((_, i) => !used.has(i))
+    .filter((t) => !JCB_HEADER_WORDS.has(squash(t.text)))
+    .map((t) => ({ line: t.line, text: t.raw }))
+  const newestFirst = rows.length < 2 || rows[0].date >= rows[rows.length - 1].date
+  return { format: 'jcb', rows, unparsed, newestFirst }
+}
+
 export function parseStatement(text: string): PasteParse {
+  const format = detectFormat(text)
+  if (format === 'jcb') return parseJcb(text)
+  if (format === 'smbc') return parseSmbc(text)
   const tokens = text
     .split(/\r\n|\r|\n/)
     .map((raw, i) => ({ line: i + 1, text: normalize(raw) }))
@@ -101,7 +254,7 @@ export function parseStatement(text: string): PasteParse {
 
   // 先頭の日付が末尾以降なら新しい順（同じ日だけなら、カードの標準の新しい順とみなす）
   const newestFirst = rows.length < 2 || rows[0].date >= rows[rows.length - 1].date
-  return { rows, unparsed, newestFirst }
+  return { format: 'paypay', rows, unparsed, newestFirst }
 }
 
 /** 返金らしい明細（マイナス金額、または店名に返金・取消などがある） */
@@ -147,7 +300,21 @@ export interface PasteDraft {
   paymentMonth?: string
   /** 登録済みの可能性の既存明細の引落月を、この明細の引落月に更新する */
   fillPaymentMonth: boolean
+  /** 貼り付けた明細にあった引落月、または貼り付け前の指定（「個別に変更済み」の判定用） */
+  initialPaymentMonth?: string
+  /** 三井住友カードの「カード」列（ご本人以外なら確認画面で表示する） */
+  card?: string
+  /** 三井住友カードの「支払区分」（1回払い以外なら確認画面で表示する） */
+  payType?: string
+  /** 分割・リボなどで、ご利用金額とその月の請求額が同じとは限らない（初期状態では取り込まない） */
+  caution: boolean
 }
+
+/** 支払区分が 1回払い 以外（空欄は通常の扱い） */
+export const isInstallment = (payType?: string) => !!payType && !/^1回払い$|^一括/.test(squash(payType))
+
+/** ご本人以外のカード（家族カードなど）の明細か */
+export const isOtherCard = (card?: string) => !!card && squash(card) !== 'ご本人'
 
 export const draftAmount = (d: PasteDraft) => parseAmountText(d.amountText)
 
@@ -186,7 +353,13 @@ export function buildDrafts(
       fillMemo: false,
       fillCategory: false,
       fillPaymentMonth: false,
-      ...(paymentMonth && { paymentMonth }),
+      // 明細にある支払予定月を、貼り付け前の指定より優先する
+      ...((r.paymentMonth ?? paymentMonth) && { paymentMonth: r.paymentMonth ?? paymentMonth, initialPaymentMonth: r.paymentMonth ?? paymentMonth }),
+      ...(r.card != null && { card: r.card }),
+      ...(r.payType != null && { payType: r.payType }),
+      caution: isInstallment(r.payType),
+      // 分割・リボなどは、月ごとの請求額と違うことがあるので、確認して選ぶまで取り込まない
+      ...(isInstallment(r.payType) && { include: false }),
     }
   })
 
@@ -224,7 +397,8 @@ export interface DraftResolution {
 
 /** 新規として取り込める明細（新規）を、まとめて取り込む／外す。個別の設定は、この後も変えられる */
 export function bulkInclude(drafts: PasteDraft[], resolutions: DraftResolution[], include: boolean): PasteDraft[] {
-  return drafts.map((d, i) => (resolutions[i]?.status === 'new' ? { ...d, include } : d))
+  // 分割・リボなどの明細は、まとめて取り込む対象にしない（明細ごとに確認して選ぶ）
+  return drafts.map((d, i) => (resolutions[i]?.status === 'new' && !(include && d.caution) ? { ...d, include } : d))
 }
 
 /**

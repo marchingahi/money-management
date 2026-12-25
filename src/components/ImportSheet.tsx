@@ -66,8 +66,8 @@ export function ImportSheet({ data, onClose }: Props) {
 
   const plan = useMemo(() => {
     if (!parsed) return null
-    return planImport(parsed.rows, mapping, importMethods, data.transactions)
-  }, [parsed, mapping, importMethods, data.transactions])
+    return planImport(parsed.rows, mapping, importMethods, data.transactions, { rules: data.settings.classRules ?? [], fixedCosts: data.fixedCosts })
+  }, [parsed, mapping, importMethods, data.transactions, data.settings.classRules, data.fixedCosts])
 
   // 前月・前々月と同額の支払いは、固定費にするか確認する
   const candidates = useMemo(() => {

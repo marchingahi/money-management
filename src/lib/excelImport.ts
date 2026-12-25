@@ -1,5 +1,6 @@
 import { isAccountMethodId } from './accountMethods'
-import { FIXED_CATEGORY, type PaymentMethod, type Transaction, type YMD } from './types'
+import { classify } from './classify'
+import { FIXED_CATEGORY, type ClassRule, type FixedCost, type PaymentMethod, type Transaction, type YMD } from './types'
 
 /**
  * 「日付 / 支払月 / 支払方法 / 金額 / 固定 / 店名 / 照合メモ」形式のクレジット利用表を取り込む。
@@ -191,6 +192,8 @@ export function planImport(
   mapping: Record<string, string | undefined>,
   allMethods: PaymentMethod[],
   existingTxs: (Transaction & { id: string })[],
+  /** 分類ルール。あれば、固定費の印のない行にカテゴリ・固定費・経常／一時を当てる */
+  classifier?: { rules: ClassRule[]; fixedCosts: FixedCost[] },
 ): ImportPlan {
   const methods = allMethods.filter((m) => !m.virtual)
   const existingKeys = new Set(existingTxs.flatMap((t) => (t.importKey ? [t.importKey] : [])))
@@ -235,12 +238,18 @@ export function planImport(
       plan.reconciled.push({ id: candidateId, importKey, ...(paymentMonth && { paymentMonth }) })
       continue
     }
+    // Excel で固定の印が付いた行はそのまま。それ以外は分類ルール（固定費マッピング → 臨時カテゴリ）を当てる
+    const c = !r.fixed && classifier?.rules.length ? classify(classifier.rules, { memo: r.memo, amount: r.amount, methodName: method.name }, classifier.fixedCosts) : null
+    const category = r.fixed ? FIXED_CATEGORY : c?.fixed ? FIXED_CATEGORY : (c?.category ?? UNCATEGORIZED)
     plan.transactions.push({
       date: r.date,
       amount: r.amount,
-      category: r.fixed ? FIXED_CATEGORY : UNCATEGORIZED,
+      category,
       methodId: method.id!,
       memo: r.memo,
+      ...(c?.fixed && c.fixedCostId && { fixedCostId: c.fixedCostId }),
+      ...(c?.nature === 'oneoff' && { nature: 'oneoff' as const }),
+      ...(c && (c.fixed || c.category) && { catSource: 'rule' as const }),
       ...(paymentMonth && { paymentMonth }),
       importKey,
     })

@@ -10,6 +10,7 @@ import { KIND_LABEL, type Account, type Bonus, type PaymentMethod, type MethodKi
 import { dayLabel, yen, type AppData } from '../useData'
 import { CardPresetSheet } from './CardPresetSheet'
 import { ImportSheet } from './ImportSheet'
+import { RulesSection } from './RulesSection'
 import { FixedCheckSheet } from './FixedCheckSheet'
 import { useDemo } from '../demoMode'
 import { dataNote, formatHistoryDate } from '../lib/uiText'
@@ -410,6 +411,7 @@ export function SettingsView({ data }: { data: AppData }) {
     ['set-income', '収入'],
     ['set-method', '支払い方法'],
     ['set-fixed', '固定費'],
+    ...(demo ? [] : ([['set-rules', '分類ルール']] as [string, string][])),
     ...(demo ? [] : ([['set-data', 'データ']] as [string, string][])),
   ]
   const jump = (id: string) => {
@@ -838,6 +840,8 @@ export function SettingsView({ data }: { data: AppData }) {
           毎月同額の支払いを確認
         </button>
       </section>
+
+      {!demo && <RulesSection data={data} />}
 
       {!demo && (
         <section className="card" id="set-data">

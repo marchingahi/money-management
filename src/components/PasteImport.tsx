@@ -1,0 +1,430 @@
+import { useMemo, useRef, useState, type ClipboardEvent } from 'react'
+import { useDemo } from '../demoMode'
+import { formatMD } from '../lib/dates'
+import { guessMethod, UNCATEGORIZED } from '../lib/excelImport'
+import {
+  bulkFill,
+  bulkInclude,
+  buildDrafts,
+  canFillCategory,
+  canFillMemo,
+  draftAmount,
+  effectiveCategory,
+  looksLikeRefund,
+  parseStatement,
+  planPaste,
+  type DraftStatus,
+  type PasteDraft,
+  type PasteParse,
+} from '../lib/pasteImport'
+import { CATEGORIES } from '../lib/types'
+import { repo } from '../repo'
+import { yen, type AppData } from '../useData'
+
+interface Props {
+  data: AppData
+}
+
+const STATUS_LABEL: Record<DraftStatus, string> = {
+  new: '新規',
+  duplicate: '取り込み済み',
+  maybe: '登録済みの可能性',
+  invalid: '入力を確認',
+}
+
+const monthLabel = (ym: string) => `${ym.slice(0, 4)}年${Number(ym.slice(5))}月`
+
+/** カード会社の Web 会員メニューからコピーした明細（店名・利用日・金額の 3 行 1 組）を貼り付けて取り込む */
+export function PasteImport({ data }: Props) {
+  const demo = useDemo()
+  // 口座から自動で用意する「口座引落・振込」は、カードの明細の取り込み先にしない
+  const methods = useMemo(() => data.methods.filter((m) => !m.virtual), [data.methods])
+  const defaultId = guessMethod('PayPay', methods) ?? methods.find((m) => m.kind === 'credit')?.id ?? methods[0]?.id ?? ''
+  const [chosenId, setMethodId] = useState('')
+  // 選んだ支払い方法が（デモ表示の切り替えなどで）無くなったときは、既定の支払い方法に戻す
+  const methodId = methods.some((m) => m.id === chosenId) ? chosenId : defaultId
+  const [paymentMonth, setPaymentMonth] = useState('')
+  const [text, setText] = useState('')
+  const [parsed, setParsed] = useState<PasteParse | null>(null)
+  const [drafts, setDrafts] = useState<PasteDraft[]>([])
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [result, setResult] = useState<{ ok: number; failed: number } | null>(null)
+  // 保存ボタンの二重押しで二重に登録しないよう、押した瞬間に印を付ける
+  const savingRef = useRef(false)
+
+  const method = methods.find((m) => m.id === methodId)
+  const isCredit = method?.kind === 'credit'
+
+  const analyze = (source: string) => {
+    setResult(null)
+    if (!source.trim()) {
+      setError('明細を貼り付けてください')
+      return
+    }
+    const p = parseStatement(source)
+    if (p.rows.length === 0) {
+      setParsed(null)
+      setError('「店名・利用日（2026年12月22日）・金額（200円）」の3行1組が見つかりませんでした。コピーした範囲を確認してください')
+      return
+    }
+    setError('')
+    setParsed(p)
+    setDrafts(buildDrafts(p.rows, data.transactions, data.settings.fixedIgnored))
+    // 貼り付けた明細のテキストそのものは、確認画面に進んだら手元に残さない
+    setText('')
+  }
+
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = e.clipboardData.getData('text')
+    if (!pasted) return
+    e.preventDefault()
+    analyze(pasted)
+  }
+
+  const reset = () => {
+    setParsed(null)
+    setDrafts([])
+    setResult(null)
+    setError('')
+  }
+
+  const plan = useMemo(
+    () => (parsed && method ? planPaste(drafts, method, paymentMonth || undefined, data.transactions, parsed.newestFirst) : null),
+    [parsed, method, drafts, paymentMonth, data.transactions],
+  )
+
+  const patch = (id: number, changes: Partial<PasteDraft>) => setDrafts((ds) => ds.map((d) => (d.id === id ? { ...d, ...changes } : d)))
+
+  // 一括操作（この後も、明細ごとに変えられる）
+  const resolutions = plan?.resolutions ?? []
+  const newCount = resolutions.filter((r) => r.status === 'new').length
+  const memoFillable = drafts.filter((_, i) => resolutions[i]?.status === 'maybe' && resolutions[i].match && canFillMemo(resolutions[i].match!)).length
+  const categoryFillable = drafts.filter((d, i) => resolutions[i]?.status === 'maybe' && resolutions[i].match && canFillCategory(resolutions[i].match!, d)).length
+  const maybeCount = resolutions.filter((r) => r.status === 'maybe').length
+
+  const actionCount = plan ? plan.adds.length + plan.updates.length : 0
+
+  const save = async () => {
+    if (!plan || savingRef.current || demo || actionCount === 0) return
+    savingRef.current = true
+    setSaving(true)
+    let ok = 0
+    let failed = 0
+    // 取り込みキーから決まる ID で 1 件ずつ保存するので、失敗した分だけ再試行しても、保存済みの分は二重にならない
+    for (const t of plan.adds) {
+      try {
+        await repo.add('transactions', t)
+        ok++
+      } catch {
+        failed++
+      }
+    }
+    for (const u of plan.updates) {
+      try {
+        await repo.update('transactions', u.id, u.patch)
+        ok++
+      } catch {
+        failed++
+      }
+    }
+    setResult({ ok, failed })
+    setSaving(false)
+    savingRef.current = false
+  }
+
+  const categoryOptions = (current: string) => {
+    const list: string[] = [UNCATEGORIZED, ...CATEGORIES]
+    return list.includes(current) ? list : [...list, current]
+  }
+
+  return (
+    <>
+      {!parsed && (
+        <>
+          <p className="muted small">
+            カード会社の Web 会員メニューの利用明細をコピーして、下の欄に貼り付けてください。「店名・利用日（2026年12月22日）・金額（200円）」の3行1組で読み取り、貼り付けると自動で確認画面に進みます。貼り付けた文章そのものは保存しません。
+          </p>
+          {methods.length === 0 && <p className="error">支払い方法がありません。設定で追加してください。</p>}
+          <label className="field">
+            <span className="field-label">支払い方法</span>
+            <select value={methodId} onChange={(e) => setMethodId(e.target.value)}>
+              {methods.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span className="field-label">支払月（任意）</span>
+            <input type="month" value={paymentMonth} disabled={!isCredit} onChange={(e) => setPaymentMonth(e.target.value)} />
+            <span className="muted small">
+              {isCredit
+                ? '未指定なら、支払い方法の締め日・引落日から計算します。指定すると、取り込む全ての明細の引落月にします。'
+                : 'クレジット以外の支払い方法では、支払月は使いません。'}
+            </span>
+          </label>
+          <label className="field">
+            <span className="field-label">明細</span>
+            <textarea
+              className="paste-area"
+              value={text}
+              placeholder={'ここに貼り付け\n\n店名A\n2026年12月22日\n200円\n\n店名B\n2026年12月21日\n1,400円'}
+              onChange={(e) => setText(e.target.value)}
+              onPaste={onPaste}
+            />
+          </label>
+          <button className="btn" disabled={!text.trim() || !method} onClick={() => analyze(text)}>
+            読み取る
+          </button>
+          {error && <p className="error">{error}</p>}
+        </>
+      )}
+
+      {parsed && plan && method && (
+        <>
+          <p className="import-summary">
+            {parsed.rows.length}件を読み取りました（{method.name}
+            {paymentMonth && isCredit ? `・${monthLabel(paymentMonth)}払い` : ''}）
+          </p>
+
+          <dl className="breakdown import-plan">
+            <div>
+              <dt>新しく取り込む</dt>
+              <dd>{plan.adds.length}件</dd>
+            </div>
+            <div className="sub">
+              <dt>合計金額</dt>
+              <dd>{yen(plan.counts.total)}</dd>
+            </div>
+            <div>
+              <dt>取り込み済み（重複）</dt>
+              <dd>{plan.counts.duplicate}件</dd>
+            </div>
+            <div>
+              <dt>登録済みの可能性</dt>
+              <dd>{plan.counts.maybe}件</dd>
+            </div>
+            {plan.counts.invalid > 0 && (
+              <div>
+                <dt>入力を確認してください</dt>
+                <dd>{plan.counts.invalid}件</dd>
+              </div>
+            )}
+            <div>
+              <dt>解析できなかった行</dt>
+              <dd>{parsed.unparsed.length}行</dd>
+            </div>
+            {plan.updates.length > 0 && (
+              <div>
+                <dt>既存の明細に補う</dt>
+                <dd>{plan.updates.length}件</dd>
+              </div>
+            )}
+          </dl>
+
+          {plan.counts.maybe > 0 && (
+            <p className="muted small">「登録済みの可能性」は、日付・支払い方法・金額が同じ既存の明細があるため、初期状態では取り込みません。メモやカテゴリを補うか、新規として取り込むかを選べます。</p>
+          )}
+
+          {parsed.unparsed.length > 0 && (
+            <div className="error paste-unparsed">
+              <strong>読み取れなかった行（取り込まれません）</strong>
+              <ul className="skipped">
+                {parsed.unparsed.map((u) => (
+                  <li key={u.line}>
+                    {u.line}行目: {u.text}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {(newCount > 0 || maybeCount > 0) && (
+            <div className="paste-bulk" role="group" aria-label="一括操作">
+              <span className="field-label">まとめて操作（あとから明細ごとに変えられます）</span>
+              {newCount > 0 && (
+                <div className="btn-row">
+                  <button className="btn" onClick={() => setDrafts((ds) => bulkInclude(ds, resolutions, true))}>
+                    新規をすべて取り込む
+                  </button>
+                  <button className="btn" onClick={() => setDrafts((ds) => bulkInclude(ds, resolutions, false))}>
+                    新規をすべて外す
+                  </button>
+                </div>
+              )}
+              {maybeCount > 0 && (
+                <>
+                  <div className="btn-row">
+                    <button className="btn" disabled={memoFillable === 0} onClick={() => setDrafts((ds) => bulkFill(ds, resolutions, 'memo', true))}>
+                      メモをまとめて補う（{memoFillable}件）
+                    </button>
+                    <button className="btn" disabled={categoryFillable === 0} onClick={() => setDrafts((ds) => bulkFill(ds, resolutions, 'category', true))}>
+                      カテゴリをまとめて補う（{categoryFillable}件）
+                    </button>
+                    <button
+                      className="btn"
+                      onClick={() => setDrafts((ds) => bulkFill(bulkFill(ds, resolutions, 'memo', false), resolutions, 'category', false))}
+                    >
+                      補完をすべて解除
+                    </button>
+                  </div>
+                  <p className="muted small">補完は、既存のメモが空のもの・既存のカテゴリが未分類で補うカテゴリが決まっているものだけです。補完を選んだ明細は、新規としては取り込みません。</p>
+                </>
+              )}
+            </div>
+          )}
+
+          <ul className="paste-list">
+            {drafts.map((d, i) => {
+              const r = plan.resolutions[i]
+              const amount = draftAmount(d)
+              const refund = amount != null && looksLikeRefund(d.store, amount)
+              const locked = r.status === 'duplicate' || r.status === 'invalid'
+              return (
+                <li key={d.id} className={`paste-item ${r.status} ${r.willAdd ? '' : 'off'}`}>
+                  <div className="paste-head">
+                    {r.status === 'duplicate' ? (
+                      <span className="muted small">取り込み済みのため、取り込みません</span>
+                    ) : (
+                      <label className="settle-item">
+                        <input
+                          type="checkbox"
+                          checked={r.willAdd}
+                          disabled={locked}
+                          // 新規として取り込むなら、既存の明細は変更しない（補完は外す）
+                          onChange={(e) => patch(d.id, { include: e.target.checked, ...(e.target.checked && r.status === 'maybe' && { fillMemo: false, fillCategory: false }) })}
+                          aria-label={`${d.store}を取り込む`}
+                        />
+                        <span>{r.status === 'maybe' ? 'それでも新規として取り込む' : '取り込む'}</span>
+                      </label>
+                    )}
+                    <span className="badges">
+                      <span className={`badge ${r.status === 'new' ? 'ok' : r.status === 'maybe' ? 'est' : r.status === 'invalid' ? 'neg-badge' : ''}`}>
+                        {STATUS_LABEL[r.status]}
+                      </span>
+                      {refund && <span className="badge neg-badge">返金・マイナス</span>}
+                    </span>
+                  </div>
+
+                  <label className="field">
+                    <span className="field-label">店名（メモ）</span>
+                    <input value={d.store} onChange={(e) => patch(d.id, { store: e.target.value })} disabled={r.status === 'duplicate'} />
+                  </label>
+                  <div className="row2">
+                    <label className="field">
+                      <span className="field-label">利用日</span>
+                      <input type="date" value={d.date} onChange={(e) => patch(d.id, { date: e.target.value })} disabled={r.status === 'duplicate'} />
+                    </label>
+                    <label className="field">
+                      <span className="field-label">金額（円）</span>
+                      <input
+                        inputMode="text"
+                        className={amount != null && amount < 0 ? 'refund-input' : ''}
+                        value={d.amountText}
+                        onChange={(e) => patch(d.id, { amountText: e.target.value })}
+                        disabled={r.status === 'duplicate'}
+                      />
+                    </label>
+                  </div>
+                  <div className="row2">
+                    <label className="field">
+                      <span className="field-label">
+                        カテゴリ
+                        {d.categoryGuessed && !d.fixed && <span className="badge est guess">推定</span>}
+                      </span>
+                      <select
+                        value={d.category}
+                        disabled={d.fixed || r.status === 'duplicate'}
+                        onChange={(e) => patch(d.id, { category: e.target.value, categoryGuessed: false })}
+                      >
+                        {categoryOptions(d.category).map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="field">
+                      <span className="field-label">
+                        固定費
+                        {d.fixedGuessed && d.fixed && <span className="badge est guess">推定</span>}
+                      </span>
+                      <label className="settle-item paste-fixed">
+                        <input
+                          type="checkbox"
+                          checked={d.fixed}
+                          disabled={r.status === 'duplicate'}
+                          onChange={(e) => patch(d.id, { fixed: e.target.checked, fixedGuessed: false })}
+                        />
+                        <span>固定費</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {r.status === 'maybe' && r.match && (
+                    <div className="cf-warn paste-match">
+                      <p>
+                        既存の明細: {formatMD(r.match.date)} {yen(r.match.amount)}／メモ「{r.match.memo || 'なし'}」／カテゴリ「{r.match.category}」
+                      </p>
+                      {canFillMemo(r.match) && (
+                        <label className="settle-item">
+                          <input
+                            type="checkbox"
+                            checked={d.fillMemo}
+                            onChange={(e) => patch(d.id, { fillMemo: e.target.checked, ...(e.target.checked && { include: false }) })}
+                          />
+                          <span>既存のメモを店名「{d.store}」で補う</span>
+                        </label>
+                      )}
+                      {r.match.category === UNCATEGORIZED && (
+                        <>
+                          <label className="settle-item">
+                            <input
+                              type="checkbox"
+                              checked={d.fillCategory && canFillCategory(r.match, d)}
+                              disabled={!canFillCategory(r.match, d)}
+                              onChange={(e) => patch(d.id, { fillCategory: e.target.checked, ...(e.target.checked && { include: false }) })}
+                            />
+                            <span>既存のカテゴリ（未分類）を「{effectiveCategory(d)}」で補う</span>
+                          </label>
+                          {!canFillCategory(r.match, d) && (
+                            <p className="muted small">補うカテゴリが「未分類」のため選べません。上のカテゴリか固定費を選ぶと補えます。</p>
+                          )}
+                        </>
+                      )}
+                      {(d.fillMemo || d.fillCategory) && <p className="muted small">補完を選んだため、新規としては取り込みません。</p>}
+                      {r.match.memo.trim() !== '' && r.match.category !== UNCATEGORIZED && (
+                        <p className="muted small">メモもカテゴリも入っているため、既存の明細は変更しません。</p>
+                      )}
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+
+          {demo && <p className="error">デモ表示中は保存できません（実際のデータは変更されません）。</p>}
+          {result && (
+            <p className={result.failed ? 'error' : 'hint'} role="status">
+              {result.ok}件を保存しました。
+              {result.failed > 0
+                ? `${result.failed}件は保存できませんでした。もう一度「保存」を押すと、保存できなかった分だけ再試行します（保存済みの分は重複しません）。`
+                : '履歴画面で明細を確認できます。'}
+            </p>
+          )}
+
+          <div className="sheet-actions">
+            <button className="btn" onClick={reset} disabled={saving}>
+              貼り付けなおす
+            </button>
+            <button className="btn primary" disabled={demo || saving || actionCount === 0} onClick={save}>
+              {saving ? '保存中…' : `${actionCount}件を取り込む`}
+            </button>
+          </div>
+        </>
+      )}
+    </>
+  )
+}

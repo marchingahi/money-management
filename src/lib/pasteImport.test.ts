@@ -1,0 +1,389 @@
+import { describe, expect, it } from 'vitest'
+import { UNCATEGORIZED } from './excelImport'
+import {
+  bulkFill,
+  bulkInclude,
+  buildDrafts,
+  canFillCategory,
+  resolveDrafts,
+  guessCategory,
+  looksLikeRefund,
+  parseAmountText,
+  parseStatement,
+  pasteTxId,
+  planPaste,
+  type PasteDraft,
+} from './pasteImport'
+import { FIXED_CATEGORY, type PaymentMethod, type Transaction } from './types'
+
+const SAMPLE = `利用日が新しい順
+
+店名A
+2026年12月22日
+200円
+
+店名B
+2026年12月21日
+1,400円
+`
+
+const card = { id: 'paypay', name: 'PayPayカード', kind: 'credit' } as PaymentMethod
+const tx = (o: Partial<Transaction> & { id: string }): Transaction & { id: string } => ({
+  date: '2026-12-01',
+  amount: 100,
+  category: '食費',
+  methodId: 'paypay',
+  memo: '',
+  ...o,
+})
+const drafts = (text: string, existing: (Transaction & { id: string })[] = []) => {
+  const p = parseStatement(text)
+  return { p, d: buildDrafts(p.rows, existing) }
+}
+const plan = (text: string, existing: (Transaction & { id: string })[] = [], month?: string, tweak?: (d: PasteDraft[]) => void) => {
+  const { p, d } = drafts(text, existing)
+  tweak?.(d)
+  return planPaste(d, card, month, existing, p.newestFirst)
+}
+
+describe('parseStatement', () => {
+  it('店名・日付・金額の3行を1明細として読み、見出しと空行は無視する', () => {
+    const p = parseStatement(SAMPLE)
+    expect(p.rows).toEqual([
+      { line: 3, store: '店名A', date: '2026-12-22', amount: 200 },
+      { line: 7, store: '店名B', date: '2026-12-21', amount: 1400 },
+    ])
+    expect(p.unparsed).toEqual([])
+    expect(p.newestFirst).toBe(true)
+  })
+
+  it('全角数字・カンマ・空白・CRLFを許容する', () => {
+    const p = parseStatement('コンビニ\r\n２０２６年１２月　５日\r\n１，２３４ 円\r\n')
+    expect(p.rows).toEqual([{ line: 1, store: 'コンビニ', date: '2026-12-05', amount: 1234 }])
+  })
+
+  it('マイナス金額（-, −, ▲）も落とさず読む', () => {
+    const p = parseStatement('返金A\n2026年12月3日\n-500円\n返金B\n2026年12月2日\n−1,200円\n返金C\n2026年12月1日\n▲300円')
+    expect(p.rows.map((r) => r.amount)).toEqual([-500, -1200, -300])
+    expect(looksLikeRefund('返金A', -500)).toBe(true)
+    expect(looksLikeRefund('スーパー', 500)).toBe(false)
+    expect(looksLikeRefund('ご返金 店', 500)).toBe(true)
+  })
+
+  it('読めない行は捨てず、行番号と内容を返す', () => {
+    const p = parseStatement('店名A\n2026年12月22日\n200円\n謎の行\n店名B\n2026年13月40日\n300円\n店名C\n2026年12月1日\n金額なし')
+    expect(p.rows).toHaveLength(1)
+    expect(p.unparsed.map((u) => u.text)).toEqual(['謎の行', '店名B', '2026年13月40日', '300円', '店名C', '2026年12月1日', '金額なし'])
+    expect(p.unparsed[0].line).toBe(4)
+  })
+
+  it('古い順の貼り付けも判定できる', () => {
+    const p = parseStatement('A\n2026年12月1日\n100円\nB\n2026年12月5日\n200円')
+    expect(p.newestFirst).toBe(false)
+    expect(p.rows).toHaveLength(2)
+  })
+
+  it('金額の入力欄の表記を数値にする', () => {
+    expect(parseAmountText('1,400')).toBe(1400)
+    expect(parseAmountText('-300円')).toBe(-300)
+    expect(parseAmountText('▲500')).toBe(-500)
+    expect(parseAmountText('abc')).toBeUndefined()
+  })
+})
+
+describe('カテゴリ・固定費の推定', () => {
+  const history = [
+    tx({ id: '1', memo: 'スーパーA', category: '食費', date: '2026-11-01' }),
+    tx({ id: '2', memo: 'スーパーＡ', category: '食費', date: '2026-11-08' }),
+    tx({ id: '3', memo: 'スーパーA', category: '日用品', date: '2026-11-15' }),
+    tx({ id: '4', memo: 'ジム', category: FIXED_CATEGORY, amount: 8000 }),
+    tx({ id: '5', memo: '不明店', category: UNCATEGORIZED }),
+  ]
+  it('同じ店名で最も多いカテゴリを推定する（全角半角は同じ店）', () => {
+    expect(guessCategory('スーパーA', history)).toBe('食費')
+    expect(guessCategory('不明店', history)).toBeUndefined()
+  })
+  it('推定できないものは未分類、推定したものには推定の印が付く', () => {
+    const { d } = drafts('スーパーA\n2026年12月2日\n300円\n初めての店\n2026年12月1日\n500円', history)
+    expect(d[0]).toMatchObject({ category: '食費', categoryGuessed: true, fixed: false })
+    expect(d[1]).toMatchObject({ category: UNCATEGORIZED, categoryGuessed: false })
+  })
+  it('過去に固定費だった店は固定費として初期表示する（変更できる）', () => {
+    const { d } = drafts('ジム\n2026年12月2日\n8,000円', history)
+    expect(d[0]).toMatchObject({ fixed: true, fixedGuessed: true })
+  })
+  it('前月・前々月にも同じ店・同じ金額があれば固定費の候補にする', () => {
+    const h = [
+      tx({ id: 'a', memo: '動画配信', amount: 990, date: '2026-10-05', category: UNCATEGORIZED }),
+      tx({ id: 'b', memo: '動画配信', amount: 990, date: '2026-11-05', category: UNCATEGORIZED }),
+    ]
+    const { d } = drafts('動画配信\n2026年12月5日\n990円\n別の店\n2026年12月5日\n990円', h)
+    expect(d[0]).toMatchObject({ fixed: true, fixedGuessed: true })
+    expect(d[1].fixed).toBe(false)
+  })
+})
+
+describe('planPaste（重複防止）', () => {
+  it('新規の明細を、店名をメモにして組み立てる。支払月は指定したときだけ付く', () => {
+    const a = plan(SAMPLE)
+    expect(a.adds).toHaveLength(2)
+    expect(a.adds[0]).toMatchObject({ memo: '店名A', amount: 200, date: '2026-12-22', methodId: 'paypay', category: UNCATEGORIZED })
+    expect(a.adds.every((t) => t.paymentMonth === undefined)).toBe(true)
+    expect(a.counts.total).toBe(1600)
+    const b = plan(SAMPLE, [], '2027-01')
+    expect(b.adds.every((t) => t.paymentMonth === '2027-01')).toBe(true)
+  })
+
+  it('取り込みキーに、貼り付け・支払い方法・日付・店名・金額・出現順が入る', () => {
+    const [x] = plan(SAMPLE).adds
+    expect(x.importKey).toBe('paste|paypay|2026-12-22|店名a|200#1')
+  })
+
+  it('保存した内容をもう一度貼り付けても、二重に登録されない', () => {
+    const first = plan(SAMPLE)
+    const saved = first.adds
+    const again = plan(SAMPLE, saved)
+    expect(again.adds).toHaveLength(0)
+    expect(again.counts.duplicate).toBe(2)
+  })
+
+  it('同じ日・同じ店・同じ金額の複数件は、出現順で区別して取り込める', () => {
+    const text = '店A\n2026年12月2日\n500円\n店A\n2026年12月2日\n500円\n店A\n2026年12月2日\n500円'
+    const p = plan(text)
+    expect(p.adds).toHaveLength(3)
+    expect(p.adds.map((t) => t.importKey).sort()).toEqual([
+      'paste|paypay|2026-12-02|店a|500#1',
+      'paste|paypay|2026-12-02|店a|500#2',
+      'paste|paypay|2026-12-02|店a|500#3',
+    ])
+    expect(new Set(p.adds.map((t) => t.id)).size).toBe(3)
+    // 保存後に再貼り付けしても全部が重複になる
+    expect(plan(text, p.adds).counts.duplicate).toBe(3)
+  })
+
+  it('範囲を広げて貼り直しても、先に取り込んだ同内容の明細と同じ番号になる', () => {
+    const one = plan('店A\n2026年12月2日\n500円')
+    const both = plan('店A\n2026年12月2日\n500円\n店A\n2026年12月2日\n500円', one.adds)
+    expect(both.counts.duplicate).toBe(1)
+    expect(both.adds).toHaveLength(1)
+    expect(both.adds[0].importKey).toMatch(/#2$/)
+  })
+
+  it('ID は取り込みキーから決まる（保存をやり直しても同じ行になる）', () => {
+    expect(pasteTxId('paste|paypay|2026-12-22|店名a|200#1')).toBe(pasteTxId('paste|paypay|2026-12-22|店名a|200#1'))
+    expect(pasteTxId('paste|paypay|2026-12-22|店名a|200#1')).not.toBe(pasteTxId('paste|paypay|2026-12-22|店名a|200#2'))
+  })
+
+  it('支払い方法が違えば別の明細として扱う', () => {
+    const other = tx({ id: 'o', methodId: 'jal', date: '2026-12-22', amount: 200, memo: '' })
+    expect(plan(SAMPLE, [other]).counts.maybe).toBe(0)
+  })
+})
+
+describe('planPaste（既存の明細との一致）', () => {
+  const excel = tx({ id: 'x1', date: '2026-12-22', amount: 200, memo: '', category: UNCATEGORIZED, importKey: '2026-12-22|PayPay|200|0#1' })
+  const manual = tx({ id: 'm1', date: '2026-12-21', amount: 1400, memo: '手入力のメモ', category: '外食' })
+
+  it('日付・支払い方法・金額が一致する既存の明細は「登録済みの可能性」にして、初期状態では取り込まない', () => {
+    const p = plan(SAMPLE, [excel, manual])
+    expect(p.counts.maybe).toBe(2)
+    expect(p.adds).toHaveLength(0)
+    expect(p.updates).toEqual([])
+  })
+
+  it('それでも新規として取り込むと選んだときだけ追加される', () => {
+    const p = plan(SAMPLE, [excel, manual], undefined, (d) => {
+      d[0].include = true
+    })
+    expect(p.adds).toHaveLength(1)
+    expect(p.adds[0].memo).toBe('店名A')
+  })
+
+  it('既存のメモが空なら店名で補える。既存のカテゴリが未分類のときだけ推定カテゴリで補える', () => {
+    const history = [tx({ id: 'h', memo: '店名A', category: '食費' })]
+    const p = plan(SAMPLE, [excel, manual, ...history], undefined, (d) => {
+      d[0].fillMemo = true
+      d[0].fillCategory = true
+      // メモがある・カテゴリが未分類でない既存には、選んでも補わない
+      d[1].fillMemo = true
+      d[1].fillCategory = true
+    })
+    // Excel の取り込みキーがある既存明細のキーは、そのまま残す
+    expect(p.updates).toEqual([{ id: 'x1', patch: { memo: '店名A', category: '食費' } }])
+  })
+
+  it('取り込みキーを持たない手入力の既存明細に補うと、キーを付ける（次の貼り付けで重複と分かる）', () => {
+    const bare = tx({ id: 'b1', date: '2026-12-22', amount: 200, memo: '', category: UNCATEGORIZED })
+    const p = plan(SAMPLE, [bare], undefined, (d) => {
+      d[0].fillMemo = true
+    })
+    expect(p.updates[0].patch).toMatchObject({ memo: '店名A', importKey: 'paste|paypay|2026-12-22|店名a|200#1' })
+    const after = plan(SAMPLE, [{ ...bare, ...p.updates[0].patch }])
+    expect(after.counts.duplicate).toBe(1)
+  })
+
+  it('Excelの取り込みキーがある既存の明細に補っても、キーは付け替えない', () => {
+    const p = plan(SAMPLE, [excel], undefined, (d) => {
+      d[0].fillMemo = true
+    })
+    expect(p.updates[0].patch).toEqual({ memo: '店名A' })
+  })
+
+  it('選ばなければ既存の明細は変更されない', () => {
+    expect(plan(SAMPLE, [excel, manual]).updates).toEqual([])
+  })
+
+  it('同じ既存の明細に複数の明細が重ねて対応することはない', () => {
+    const text = '店A\n2026年12月22日\n200円\n店B\n2026年12月22日\n200円'
+    const p = plan(text, [excel])
+    expect(p.counts.maybe).toBe(1)
+    expect(p.counts.new).toBe(1)
+  })
+})
+
+describe('planPaste（補完と新規取り込みの排他）', () => {
+  const excel = tx({ id: 'x1', date: '2026-12-22', amount: 200, memo: '', category: UNCATEGORIZED, importKey: '2026-12-22|PayPay|200|0#1' })
+  const history = [tx({ id: 'h', memo: '店名A', category: '食費' })]
+  const ONE = '店名A\n2026年12月22日\n200円'
+
+  it('補完を選んだ明細は、新規としても取り込むと選んでいても、補完だけが実行される', () => {
+    const p = plan(ONE, [excel, ...history], undefined, (d) => {
+      d[0].include = true
+      d[0].fillMemo = true
+    })
+    expect(p.adds).toHaveLength(0)
+    expect(p.updates).toEqual([{ id: 'x1', patch: { memo: '店名A' } }])
+    const q = plan(ONE, [excel, ...history], undefined, (d) => {
+      d[0].include = true
+      d[0].fillCategory = true
+    })
+    expect(q.adds).toHaveLength(0)
+    expect(q.updates).toHaveLength(1)
+  })
+
+  it('新規として取り込む明細は、既存の明細を更新しない', () => {
+    const p = plan(ONE, [excel, ...history], undefined, (d) => {
+      d[0].include = true
+    })
+    expect(p.adds).toHaveLength(1)
+    expect(p.updates).toEqual([])
+  })
+
+  it('補完も新規取り込みも選ばなければ、何もしない', () => {
+    const p = plan(ONE, [excel, ...history])
+    expect(p.adds).toHaveLength(0)
+    expect(p.updates).toEqual([])
+  })
+
+  it('補うカテゴリが未分類のままなら、カテゴリ補完は実行されない（メモ補完だけが有効）', () => {
+    const noHistory = plan(ONE, [excel], undefined, (d) => {
+      d[0].fillCategory = true
+    })
+    expect(noHistory.updates).toEqual([])
+    const both = plan(ONE, [excel], undefined, (d) => {
+      d[0].fillCategory = true
+      d[0].fillMemo = true
+    })
+    expect(both.updates[0].patch).toEqual({ memo: '店名A' })
+  })
+
+  it('確認画面でカテゴリまたは固定費を選べば、その内容で補完できる', () => {
+    const chosen = plan(ONE, [excel], undefined, (d) => {
+      d[0].category = '外食'
+      d[0].fillCategory = true
+    })
+    expect(chosen.updates[0].patch).toEqual({ category: '外食' })
+    const fixed = plan(ONE, [excel], undefined, (d) => {
+      d[0].fixed = true
+      d[0].fillCategory = true
+    })
+    expect(fixed.updates[0].patch).toEqual({ category: FIXED_CATEGORY })
+  })
+
+  it('canFillCategory: 既存が未分類で、補うカテゴリが未分類以外のときだけ', () => {
+    expect(canFillCategory({ category: UNCATEGORIZED }, { category: UNCATEGORIZED, fixed: false })).toBe(false)
+    expect(canFillCategory({ category: UNCATEGORIZED }, { category: '食費', fixed: false })).toBe(true)
+    expect(canFillCategory({ category: UNCATEGORIZED }, { category: UNCATEGORIZED, fixed: true })).toBe(true)
+    expect(canFillCategory({ category: '食費' }, { category: '外食', fixed: false })).toBe(false)
+  })
+})
+
+describe('一括操作', () => {
+  const excelA = tx({ id: 'x1', date: '2026-12-22', amount: 200, memo: '', category: UNCATEGORIZED })
+  const manualB = tx({ id: 'm1', date: '2026-12-21', amount: 1400, memo: '', category: '外食' })
+  const text = `${SAMPLE}\n新店\n2026年12月20日\n700円`
+  const history = [tx({ id: 'h', memo: '店名A', category: '食費' })]
+  const setup = () => {
+    const existing = [excelA, manualB, ...history]
+    const p = parseStatement(text)
+    return { existing, p, d: buildDrafts(p.rows, existing) }
+  }
+  const res = (d: PasteDraft[], existing: (Transaction & { id: string })[], newestFirst: boolean) => resolveDrafts(d, 'paypay', existing, newestFirst)
+
+  it('新規をすべて取り込む／すべて外す（登録済みの可能性・取り込み済みには影響しない）', () => {
+    const { existing, p, d } = setup()
+    const r = res(d, existing, p.newestFirst)
+    expect(r.map((x) => x.status)).toEqual(['maybe', 'maybe', 'new'])
+    const off = bulkInclude(d, r, false)
+    expect(off.map((x) => x.include)).toEqual([undefined, undefined, false])
+    const on = bulkInclude(off, r, true)
+    expect(on.map((x) => x.include)).toEqual([undefined, undefined, true])
+  })
+
+  it('メモを補えるものだけまとめて補い、補った明細は新規として取り込まない。あとから個別に外せる', () => {
+    const { existing, p, d } = setup()
+    const r = res(d, existing, p.newestFirst)
+    const withInclude = d.map((x) => ({ ...x, include: true }))
+    const filled = bulkFill(withInclude, r, 'memo', true)
+    expect(filled.map((x) => x.fillMemo)).toEqual([true, true, false])
+    expect(filled[0].include).toBe(false)
+    const out = planPaste(filled, card, undefined, existing, p.newestFirst)
+    expect(out.updates.map((u) => u.id).sort()).toEqual(['m1', 'x1'])
+    expect(out.adds.map((a) => a.memo)).toEqual(['新店'])
+    // 個別に外す
+    const one = filled.map((x, i) => (i === 1 ? { ...x, fillMemo: false } : x))
+    expect(planPaste(one, card, undefined, existing, p.newestFirst).updates.map((u) => u.id)).toEqual(['x1'])
+  })
+
+  it('カテゴリは、既存が未分類で補うカテゴリが決まっているものだけまとめて補う', () => {
+    const { existing, p, d } = setup()
+    const r = res(d, existing, p.newestFirst)
+    const filled = bulkFill(d, r, 'category', true)
+    // 1件目: 既存は未分類・推定は食費 → 補える。2件目: 既存が外食 → 補えない
+    expect(filled.map((x) => x.fillCategory)).toEqual([true, false, false])
+    const out = planPaste(filled, card, undefined, existing, p.newestFirst)
+    expect(out.updates).toEqual([{ id: 'x1', patch: { category: '食費', importKey: expect.any(String) } }])
+    // 解除
+    const cleared = bulkFill(filled, r, 'category', false)
+    expect(cleared.map((x) => x.fillCategory)).toEqual([false, false, false])
+  })
+})
+
+describe('planPaste（入力の直し）', () => {
+  it('金額・店名・日付が不正な明細は取り込まない', () => {
+    const p = plan(SAMPLE, [], undefined, (d) => {
+      d[0].amountText = 'abc'
+      d[1].store = ' '
+    })
+    expect(p.counts.invalid).toBe(2)
+    expect(p.adds).toHaveLength(0)
+  })
+  it('取り込まない・カテゴリ・固定費を直せる', () => {
+    const p = plan(SAMPLE, [], undefined, (d) => {
+      d[0].include = false
+      d[1].category = '外食'
+      d[1].fixed = true
+    })
+    expect(p.adds).toHaveLength(1)
+    expect(p.adds[0].category).toBe(FIXED_CATEGORY)
+    const q = plan(SAMPLE, [], undefined, (d) => {
+      d[1].category = '外食'
+    })
+    expect(q.adds[1].category).toBe('外食')
+  })
+  it('マイナス金額はそのまま取り込む', () => {
+    const p = plan('返金店\n2026年12月3日\n-500円')
+    expect(p.adds[0].amount).toBe(-500)
+    expect(p.counts.total).toBe(-500)
+  })
+})

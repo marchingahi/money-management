@@ -4,10 +4,9 @@ import { inCycle } from '../lib/budget'
 import { cycleOf, cycleRule, formatMD, shiftCycle, todayYMD } from '../lib/dates'
 import { countByMethod, diffLabel, monthText, paymentMonthMismatches } from '../lib/paymentMonthCheck'
 import type { Transaction } from '../lib/types'
-import { bulkDeleteLabel } from '../lib/uiText'
-import { repo } from '../repo'
 import { yen, type AppData } from '../useData'
 import { useDemo } from '../demoMode'
+import { ImportSheet } from './ImportSheet'
 
 interface Props {
   data: AppData
@@ -17,9 +16,12 @@ interface Props {
 export function History({ data, onEdit }: Props) {
   const demo = useDemo()
   const { settings, methods, transactions } = data
+  // 検索（メモ・カテゴリ・支払い方法・金額）。入力があるときは、期間に関係なくすべての明細から探す
+  const [query, setQuery] = useState('')
+  const [importing, setImporting] = useState(false)
   const [offset, setOffset] = useState(0)
   const [methodFilter, setMethodFilter] = useState<string | undefined>(undefined)
-  // 引落月が計算と違う明細の点検（期間に関係なく、すべての明細が対象）
+  // ○月払いの指定が計算と違う明細の点検（期間に関係なく、すべての明細が対象）
   const [onlyMismatch, setOnlyMismatch] = useState(false)
   const mismatches = useMemo(() => paymentMonthMismatches(transactions, methods), [transactions, methods])
   const shownMismatches = methodFilter ? mismatches.filter((m) => m.method.id === methodFilter) : mismatches
@@ -29,6 +31,16 @@ export function History({ data, onEdit }: Props) {
   const cycleTxs = transactions.filter((t) => inCycle(t.date, cycle))
   const txs = methodFilter ? cycleTxs.filter((t) => t.methodId === methodFilter) : cycleTxs
   const total = txs.reduce((s, t) => s + t.amount, 0)
+  const q = query.trim().toLowerCase()
+  const found = q
+    ? transactions
+        .filter((t) => {
+          const name = methods.find((m) => m.id === t.methodId)?.name ?? ''
+          return [t.memo, t.category, name, String(t.amount)].some((x) => x.toLowerCase().includes(q))
+        })
+        .sort((a, b) => b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id)))
+    : []
+  const SEARCH_LIMIT = 100
 
   const byCategory = new Map<string, number>()
   for (const t of txs) byCategory.set(t.category, (byCategory.get(t.category) ?? 0) + t.amount)
@@ -37,41 +49,32 @@ export function History({ data, onEdit }: Props) {
   const byDate = new Map<string, Transaction[]>()
   for (const t of txs) byDate.set(t.date, [...(byDate.get(t.date) ?? []), t])
 
-  const removeAll = async () => {
-    if (txs.length === 0) return
-    const target = methodFilter ? `${methods.find((m) => m.id === methodFilter)?.name ?? ''}の` : ''
-    // まだ引き落とされていないクレジットの支出は、削除すると給料ごとの残りの請求からも消える
-    const today = todayYMD()
-    const upcoming = txs.filter((t) => {
-      const method = methods.find((m) => m.id === t.methodId)
-      return method?.kind === 'credit' && resolveDates(t.date, method, { paymentMonth: t.paymentMonth }).paymentDate >= today
-    })
-    const warning = upcoming.length
-      ? `⚠ 引落日が今日以降のクレジット払い${upcoming.length}件（${yen(upcoming.reduce((sum, t) => sum + t.amount, 0))}）が含まれています。` +
-        '削除すると、給料ごとの残りの引落予定からも消え、残りが実際より多く表示されます。\n\n'
-      : ''
-    const ok = confirm(
-      `${formatMD(cycle.start)}〜${formatMD(cycle.end)}の${target}支出${txs.length}件（合計 ${yen(total)}）をすべて削除します。\n\n` +
-        warning +
-        'この操作は取り消せません。必要なら先に設定画面でバックアップを保存してください。続けますか？',
-    )
-    if (!ok) return
-    for (const t of txs) await repo.remove('transactions', t.id)
-  }
-
   const mismatchGroups = new Map<string, typeof shownMismatches>()
   for (const m of shownMismatches) mismatchGroups.set(m.specified, [...(mismatchGroups.get(m.specified) ?? []), m])
 
   return (
     <div className="history">
       <div className="card">
+        <input
+          type="search"
+          className="search-input"
+          aria-label="明細を検索"
+          placeholder="メモ・カテゴリ・支払い方法・金額で検索"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {!demo && (
+          <button type="button" className="btn import-btn" onClick={() => setImporting(true)}>
+            明細を取り込み（Excel・貼り付け）
+          </button>
+        )}
         <div className="chips" role="group" aria-label="点検">
           <button
             className={`chip ${onlyMismatch ? 'on' : ''}`}
             aria-pressed={onlyMismatch}
             onClick={() => setOnlyMismatch(!onlyMismatch)}
           >
-            引落月が計算と違う（{mismatches.length}件）
+            ○月払いが計算と違う（{mismatches.length}件）
           </button>
         </div>
         {onlyMismatch ? (
@@ -121,10 +124,36 @@ export function History({ data, onEdit }: Props) {
         </div>
       </div>
 
-      {onlyMismatch ? (
+      {q ? (
         <section className="card">
-          <h2>引落月が計算と違う明細</h2>
-          {shownMismatches.length === 0 && <p className="muted">引落月が計算と違う明細はありません</p>}
+          <h2>検索結果（{found.length}件）</h2>
+          {found.length === 0 && <p className="muted">該当する明細はありません</p>}
+          <ul className="list">
+            {found.slice(0, SEARCH_LIMIT).map((t) => {
+              const method = methods.find((m) => m.id === t.methodId)
+              const billing = method?.kind === 'credit' ? resolveDates(t.date, method, { paymentMonth: t.paymentMonth }) : undefined
+              return (
+                <li key={t.id} className="clickable" onClick={() => onEdit(t)}>
+                  <span className="date">{formatMD(t.date)}</span>
+                  <span className="grow">
+                    <span>{t.memo || t.category}</span>
+                    <span className="muted small">
+                      {t.memo ? `${t.category}・` : ''}
+                      {method?.name ?? '（削除済み）'}
+                      {billing && ` → ${formatMD(billing.paymentDate)}引落`}
+                    </span>
+                  </span>
+                  <span className="amount">{yen(t.amount)}</span>
+                </li>
+              )
+            })}
+          </ul>
+          {found.length > SEARCH_LIMIT && <p className="muted small">新しい順に {SEARCH_LIMIT} 件まで表示しています。キーワードを絞ってください。</p>}
+        </section>
+      ) : onlyMismatch ? (
+        <section className="card">
+          <h2>○月払いが計算と違う明細</h2>
+          {shownMismatches.length === 0 && <p className="muted">○月払いが計算と違う明細はありません</p>}
           {[...mismatchGroups].map(([ym, list]) => (
             <div key={ym}>
               <p className="date-head">指定: {monthText(ym)}払い</p>
@@ -194,14 +223,10 @@ export function History({ data, onEdit }: Props) {
             </ul>
           </div>
         ))}
-        {txs.length > 0 && !demo && (
-          <button className="link-btn danger" onClick={removeAll}>
-            {bulkDeleteLabel(txs.length, methodFilter ? (methods.find((m) => m.id === methodFilter)?.name ?? '') : undefined)}
-          </button>
-        )}
       </section>
       </>
       )}
+      {importing && <ImportSheet data={data} onClose={() => setImporting(false)} />}
     </div>
   )
 }

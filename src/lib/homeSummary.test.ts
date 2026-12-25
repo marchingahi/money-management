@@ -140,6 +140,7 @@ describe('確定している将来の支払い（クレジット）', () => {
   it('S1: 確定 = 11/10 の 10,000円（締め済み）、見込み = 12/10 の 25,000円（11/15 の締め前）', () => {
     const f = fp(s1())
     expect([f.confirmed, f.estimated]).toEqual([10000, 25000])
+    expect(f.items.map((i) => i.methodId)).toEqual(['x', 'x']) // カードごとの支払い（支払いタブ）で使う
     expect(f.items.map((i) => [i.date, i.confirmed, i.estimated])).toEqual([
       ['2026-11-10', 10000, 0],
       ['2026-12-10', 0, 25000],

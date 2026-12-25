@@ -216,6 +216,7 @@ export function upcomingDebits(core: Core, accounts: Account[], prepayments: Pre
 export interface FuturePayment {
   date: YMD
   label: string
+  methodId: string
   /** 確定: 締め日を過ぎた利用分（記録済みの支出）。見込み: 締め日前の利用分と、固定費・予定の出費の見込み */
   confirmed: number
   estimated: number
@@ -248,7 +249,7 @@ export function futurePayments(core: Core, prepayments: Prepayment[], today: YMD
     const confirmed = Math.max(confirmedGross - prepaid, 0)
     const estimated = Math.max(o.amount - confirmedGross - Math.max(prepaid - confirmedGross, 0), 0)
     if (confirmed === 0 && estimated === 0) continue
-    items.push({ date: o.paymentDate, label: o.method.name, confirmed, estimated, closingDate: o.closingDate })
+    items.push({ date: o.paymentDate, label: o.method.name, methodId: o.method.id!, confirmed, estimated, closingDate: o.closingDate })
   }
   const sum = (list: FuturePayment[], k: 'confirmed' | 'estimated') => list.reduce((s, i) => s + i[k], 0)
   const before = items.filter((i) => i.date < nextPayday)

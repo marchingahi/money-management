@@ -103,7 +103,7 @@ export function HomeKeyNumbers({ data, core }: Props) {
           </>
         ) : (
           <p className="setup-note">
-            「給料ごとの残り」で口座の残高を入力すると、口座の現金ベースの使える額を表示します。入力するまでは、下の「予算の残り」が目安です。
+            「支払い」タブの「給料ごとの残り」で口座の残高を入力すると、口座の現金ベースの使える額を表示します。入力するまでは、下の「予算の残り」が目安です。
           </p>
         )}
       </div>
@@ -189,7 +189,7 @@ export function HomeKeyNumbers({ data, core }: Props) {
                 </li>
               ))}
             </ul>
-            {future.items.length > 4 && <p className="muted small">ほか {future.items.length - 4} 件は、下の「今後の引落予定」で確認できます。</p>}
+            {future.items.length > 4 && <p className="muted small">ほか {future.items.length - 4} 件は、「支払い」タブの「カードごとの支払い」「引落予定」で確認できます。</p>}
           </>
         )}
       </div>

@@ -1,42 +1,28 @@
 import { useState } from 'react'
-import { accountOfOutflow, debitAmount, prepaidFor, inCycle, outflowKey, type IncomeStatus } from '../lib/budget'
+import type { IncomeStatus } from '../lib/budget'
 import { buildCore } from '../lib/core'
-import { formatMD, fromYMD, todayYMD } from '../lib/dates'
-import { FIXED_CATEGORY, type Transaction } from '../lib/types'
+import { formatMD, todayYMD } from '../lib/dates'
+import type { Transaction } from '../lib/types'
 import { dayLabel, yen, type AppData } from '../useData'
-import { CardTimingCard } from './CardTimingCard'
-import { Collapsible } from './Collapsible'
 import { useOpen } from './useOpen'
-import { CashflowCard } from './CashflowCard'
+import { BillingList } from './BillingList'
 import { HomeKeyNumbers } from './HomeKeyNumbers'
-import { OutlookCard } from './OutlookCard'
-import { PlannedCard } from './PlannedCard'
 import { IncomeForm } from './IncomeForm'
 
 interface Props {
   data: AppData
-  onEntry: (initial?: Partial<Transaction>) => void
+  onEntry?: (initial?: Partial<Transaction>) => void
 }
 
-export function Home({ data, onEntry }: Props) {
-  const { members, methods, transactions } = data
+export function Home({ data }: Props) {
   const [showBreakdown, toggleBreakdown] = useOpen('hero-breakdown')
   const [editingIncome, setEditingIncome] = useState<IncomeStatus | null>(null)
   const today = todayYMD()
   // 数字の組み立ては、コア（lib/core.ts）に 1 本。ここでは取り出すだけ
   const core = buildCore(data, today)
   const { cycle, incomeCycle, summary: s, billings } = core
-  const memberName = (id?: string) => members.find((m) => m.id === id)?.name
-  const methodName = (id: string) => methods.find((m) => m.id === id)?.name ?? '（削除済み）'
   const usedRatio = s.budget > 0 ? Math.min(s.spent / s.budget, 1) : 1
   const needsSetup = s.income === 0
-
-  const billingsByMonth = new Map<string, typeof billings>()
-  for (const b of billings) {
-    const d = fromYMD(b.paymentDate)
-    const key = `${d.getFullYear()}年${d.getMonth() + 1}月`
-    billingsByMonth.set(key, [...(billingsByMonth.get(key) ?? []), b])
-  }
 
   return (
     <div className="home">
@@ -146,105 +132,14 @@ export function Home({ data, onEntry }: Props) {
           </>
         )}
       </section>
-      {!needsSetup && <CardTimingCard data={data} today={today} cycle={cycle} />}
-      {!needsSetup && <CashflowCard data={data} core={core} onEditTx={onEntry} />}
-      {!needsSetup && <OutlookCard data={data} today={today} />}
-      <PlannedCard data={data} cycle={cycle} statuses={s.planned} total={s.plannedTotal} onPay={onEntry} />
-
-      <Collapsible id="billings" title="今後の引落予定">
-        {billings.length === 0 && <p className="muted">引落予定はありません</p>}
-        {[...billingsByMonth].map(([month, list]) => (
-          <div key={month} className="billing-month">
-            <div className="billing-month-head">
-              <span>{month}</span>
-              <span>{yen(list.reduce((t, b) => t + debitAmount(b, data.prepayments), 0))}</span>
-            </div>
-            <ul className="list">
-              {list.map((b) => {
-                const account = accountOfOutflow(b, data.accounts)
-                const credit = b.method.kind === 'credit'
-                // 事前に支払い済みの分は、引落額から除く
-                const prepaid = prepaidFor(b, data.prepayments)
-                const fixed = b.fixedNames?.join('・')
-                return (
-                  <li key={outflowKey(b)}>
-                    <span className="date">{formatMD(b.paymentDate)}</span>
-                    <span className="grow">
-                      {credit ? b.method.name : (fixed ?? b.method.name)}
-                      {credit && fixed && <span className="muted small">固定費: {fixed}</span>}
-                      {b.method.ownerId != null && <span className="owner">{memberName(b.method.ownerId)}</span>}
-                      <span className="badges">
-                        {credit ? (
-                          <span className={`badge ${b.confirmed ? 'ok' : ''}`}>
-                            {b.confirmed ? '確定' : `${formatMD(b.closingDate)}締め`}
-                          </span>
-                        ) : (
-                          <span className="badge">口座引落</span>
-                        )}
-                        {b.includesEstimate && <span className="badge est">見込み含む</span>}
-                      </span>
-                      {account && <span className="muted small">引落口座: {account.name}</span>}
-                      {prepaid > 0 && <span className="muted small">事前に支払い済み {yen(prepaid)}（請求 {yen(b.amount)}）</span>}
-                    </span>
-                    <span className="amount">{yen(debitAmount(b, data.prepayments))}</span>
-                  </li>
-                )
-              })}
-            </ul>
-          </div>
-        ))}
-      </Collapsible>
-
-      {(s.fixed.length > 0 || s.otherFixed.length > 0) && (
-        <Collapsible id="fixed" title="今サイクルの固定費">
-          <ul className="list">
-            {s.otherFixed.map((t) => (
-              <li key={`tx-${t.id}`} className="clickable" onClick={() => onEntry(t)}>
-                <span className="date">{formatMD(t.date)}</span>
-                <span className="grow">
-                  {t.memo || FIXED_CATEGORY}
-                  <span className="muted small"> {methodName(t.methodId)}</span>
-                </span>
-                <span className="amount">{yen(t.amount)}</span>
-              </li>
-            ))}
-            {s.fixed.map((f) => {
-              // 実額が入力済みなら、その支出をタップして金額などを直せる（複数あれば最新の 1 件）
-              const entered = transactions
-                .filter((t) => t.fixedCostId === f.cost.id && inCycle(t.date, cycle))
-                .sort((a, b) => b.date.localeCompare(a.date))[0]
-              return (
-              <li key={f.cost.id} className={entered ? 'clickable' : undefined} onClick={entered ? () => onEntry(entered) : undefined}>
-                <span className="date">{formatMD(f.date)}</span>
-                <span className="grow">
-                  {f.cost.name}
-                  <span className="muted small"> {methodName(f.cost.methodId)}</span>
-                </span>
-                {f.actual != null ? (
-                  <span className="amount">{yen(f.actual)}</span>
-                ) : (
-                  <button
-                    className="link-btn"
-                    onClick={() =>
-                      onEntry({
-                        fixedCostId: f.cost.id,
-                        methodId: f.cost.methodId,
-                        category: FIXED_CATEGORY,
-                        memo: f.cost.name,
-                        amount: f.cost.amount,
-                        date: f.date <= today ? f.date : today,
-                      })
-                    }
-                  >
-                    見込み {yen(f.cost.amount)}・実額入力
-                  </button>
-                )}
-              </li>
-              )
-            })}
-          </ul>
-        </Collapsible>
-      )}
+      {/* 直近の予定: 次の給料日の前日までの引落。すべての引落予定は「支払い」タブ */}
+      <section className="card">
+        <h2>直近の予定</h2>
+        <p className="muted small">
+          次の給料日の前日（{formatMD(cycle.end)}）までの引落です。これ以降も含むすべての引落予定は「支払い」タブにあります。
+        </p>
+        <BillingList data={data} billings={billings.filter((b) => b.paymentDate <= cycle.end)} emptyText="このサイクルの引落予定はありません" />
+      </section>
       {editingIncome && <IncomeForm status={editingIncome} cycle={incomeCycle} onClose={() => setEditingIncome(null)} />}
     </div>
   )

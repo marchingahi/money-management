@@ -7,73 +7,15 @@ import { expectedTakeHome, NO_ACCOUNT } from '../lib/budget'
 import { cycleInMonth, cycleRule, formatMD, todayYMD } from '../lib/dates'
 import { changeMethodAccount, methodAccountAt, removeMethodAccountChange } from '../lib/methodAccount'
 import { KIND_LABEL, type Account, type Bonus, type PaymentMethod, type MethodKind, type PayType } from '../lib/types'
-import { dayLabel, yen, type AppData } from '../useData'
+import { yen, type AppData } from '../useData'
 import { CardPresetSheet } from './CardPresetSheet'
-import { ImportSheet } from './ImportSheet'
+import { DaySelect, NumInput, TextInput } from './inputs'
+import { BulkDelete } from './BulkDelete'
 import { RulesSection } from './RulesSection'
-import { FixedCheckSheet } from './FixedCheckSheet'
 import { useDemo } from '../demoMode'
 import { dataNote, formatHistoryDate } from '../lib/uiText'
 import { useSyncStatus } from '../sync/status'
 import { SyncSection } from './SyncSection'
-
-/*
- * 入力のたびに即保存する。フォーカスが外れたときに保存する方式だと、iPhone で
- * 入力中にタブを切り替えた場合に blur が発生せず、値が失われる。
- * 入力中の文字列（空欄や小数点の途中など）は draft として画面側だけで保持する。
- */
-function NumInput({
-  value,
-  onCommit,
-  decimal = false,
-}: {
-  value: number
-  onCommit: (v: number) => void
-  decimal?: boolean
-}) {
-  const [draft, setDraft] = useState<string | null>(null)
-  return (
-    <input
-      inputMode={decimal ? 'decimal' : 'numeric'}
-      value={draft ?? value.toLocaleString('ja-JP')}
-      onFocus={() => setDraft(value ? String(value) : '')}
-      onChange={(e) => {
-        const text = decimal ? e.target.value.replace(/[^\d.]/g, '') : e.target.value.replace(/[^\d]/g, '')
-        setDraft(text)
-        const v = Number(text || 0)
-        if (Number.isFinite(v) && v !== value) onCommit(v)
-      }}
-      onBlur={() => setDraft(null)}
-    />
-  )
-}
-
-function TextInput({ value, onCommit }: { value: string; onCommit: (v: string) => void }) {
-  const [draft, setDraft] = useState<string | null>(null)
-  return (
-    <input
-      value={draft ?? value}
-      onFocus={() => setDraft(value)}
-      onChange={(e) => {
-        setDraft(e.target.value)
-        if (e.target.value.trim()) onCommit(e.target.value.trim())
-      }}
-      onBlur={() => setDraft(null)}
-    />
-  )
-}
-
-function DaySelect({ value, onChange }: { value: number; onChange: (v: number) => void }) {
-  return (
-    <select value={value} onChange={(e) => onChange(Number(e.target.value))}>
-      {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
-        <option key={d} value={d}>
-          {dayLabel(d)}
-        </option>
-      ))}
-    </select>
-  )
-}
 
 /** 給料日がずれた月だけ、サイクルの開始日を個別に変える */
 function CycleOverrides({ settings }: { settings: AppData['settings'] }) {
@@ -157,7 +99,7 @@ function BonusSettings({ bonuses, onChange }: { bonuses: Bonus[]; onChange: (nex
       <span className="field-label">賞与（ボーナス）</span>
       {bonuses.length === 0 && (
         <p className="muted small">
-          設定すると、毎年その月日に見込み額が入るものとして計算します。給料日までに入ったお金で、次の給料日までの支払いをまかなう考え方なので、入金後に最初に来る給料日から始まる期間の収入として、「給料ごとの残り」と口座の繰越に加わります（例: 12/10に入る賞与は、12/25の給料の期間）。実際の額が分かったら、ホーム画面でその賞与をタップして実額を入力してください。
+          設定すると、毎年その月日に見込み額が入るものとして計算します。給料日までに入ったお金で、次の給料日までの支払いをまかなう考え方なので、入金後に最初に来る給料日から始まる期間の収入として、「給料ごとの残り」と口座の繰越に加わります（例: 12/10に入る賞与は、12/25の給料の期間）。実際の額が分かったら、「支払い」タブの「給料ごとの残り」でその賞与をタップして実額を入力してください。
         </p>
       )}
       {bonuses.map((b) => (
@@ -321,27 +263,19 @@ function AccountSelect({
   )
 }
 
-export function SettingsView({ data }: { data: AppData }) {
+export function SettingsView({ data, onGoto }: { data: AppData; onGoto?: (tab: 'entries' | 'plan') => void }) {
   const { settings, members, accounts, fixedCosts, transactions } = data
   // 口座から自動で用意する「口座引落・振込」は、設定には出さない
   const methods = data.methods.filter((m) => !m.virtual)
   const demo = useDemo()
   const syncStatus = useSyncStatus()
   const [message, setMessage] = useState('')
-  const [importing, setImporting] = useState(false)
-  const [checkingFixed, setCheckingFixed] = useState(false)
   const [addingMethod, setAddingMethod] = useState(false)
   const [expandedMethod, setExpandedMethod] = useState<string | null>(null)
 
   /** 口座の指定を、設定画面に表示する口座名にする（未指定は最初の口座） */
   const accountName = (explicit?: string) =>
     explicit === NO_ACCOUNT ? '口座を使わない' : (accounts.find((a) => a.id === explicit) ?? accounts[0])?.name ?? '未指定'
-
-  /** 固定費の支払い方法の、今日の時点の引落口座の指定 */
-  const fixedMethodAccount = (methodId: string) => {
-    const m = methods.find((x) => x.id === methodId)
-    return m ? methodAccountAt(m, todayYMD()) : undefined
-  }
 
   const deleteMethod = async (id: string) => {
     const used =
@@ -351,15 +285,6 @@ export function SettingsView({ data }: { data: AppData }) {
       return
     }
     if (confirm('この支払い方法を削除しますか？')) await repo.remove('methods', id)
-  }
-
-  const deleteFixed = async (id: string) => {
-    if (!confirm('この固定費を削除しますか？（入力済みの実額は残ります）')) return
-    await repo.remove('fixedCosts', id)
-    // 入力済みの実額は「固定費」カテゴリの支出として残す
-    for (const t of transactions.filter((t) => t.fixedCostId === id)) {
-      await repo.update('transactions', t.id, { fixedCostId: undefined })
-    }
   }
 
   const download = async () => {
@@ -410,9 +335,8 @@ export function SettingsView({ data }: { data: AppData }) {
     ['set-account', '口座'],
     ['set-income', '収入'],
     ['set-method', '支払い方法'],
-    ['set-fixed', '固定費'],
     ...(demo ? [] : ([['set-rules', '分類ルール']] as [string, string][])),
-    ...(demo ? [] : ([['set-data', 'データ']] as [string, string][])),
+    ...(demo ? [] : ([['set-data', 'データ管理']] as [string, string][])),
   ]
   const jump = (id: string) => {
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
@@ -509,7 +433,7 @@ export function SettingsView({ data }: { data: AppData }) {
       <section className="card" id="set-account">
         <h2>口座</h2>
         <p className="muted small">
-          給料が入る口座、カードが引き落とされる口座を登録します。残高はホーム画面の「給料ごとの残り」から入力します。給料や支払い方法ごとの口座は、それぞれの欄で選んでください（未指定なら一番上の口座）。
+          給料が入る口座、カードが引き落とされる口座を登録します。残高は「支払い」タブの「給料ごとの残り」から入力します。給料や支払い方法ごとの口座は、それぞれの欄で選んでください（未指定なら一番上の口座）。
         </p>
         {accounts.map((a) => (
           <div key={a.id} className="item">
@@ -561,7 +485,7 @@ export function SettingsView({ data }: { data: AppData }) {
       <section className="card" id="set-income">
         <h2>収入（手取りの見込み）</h2>
         <p className="muted small">
-          ここで設定した見込み額で予算を計算します。給与明細や振込額が分かったら、ホーム画面の金額をタップして実額を入力してください。変動がある場合は少し低めに設定しておくと安全です。
+          ここで設定した見込み額で予算を計算します。給与明細や振込額が分かったら、ホームの予算の内訳の金額をタップして実額を入力してください。変動がある場合は少し低めに設定しておくと安全です。
         </p>
         {members.map((m) => (
           <div key={m.id} className="item">
@@ -730,7 +654,7 @@ export function SettingsView({ data }: { data: AppData }) {
                             />
                           </label>
                           <label>
-                            支払月
+                            ○月払い（締め月から）
                             <select
                               value={m.monthOffset}
                               onChange={(e) => repo.update('methods', m.id, { monthOffset: Number(e.target.value) })}
@@ -822,80 +746,11 @@ export function SettingsView({ data }: { data: AppData }) {
         )}
       </section>
 
-      <section className="card" id="set-fixed">
-        <h2>固定費</h2>
-        <p className="muted small">
-          光熱費など毎月金額が変わるものは見込み額を入れておき、請求が来たらホーム画面から実額を入力してください。引落口座を指定した固定費は、口座から引き落とされるものとして、利用日が土日・祝日なら翌営業日の引落になります。
-        </p>
-        {fixedCosts.map((f) => (
-          <div key={f.id} className="item">
-            <div className="form-grid">
-              <label className="wide">
-                名前
-                <TextInput value={f.name} onCommit={(v) => repo.update('fixedCosts', f.id, { name: v })} />
-              </label>
-              <label>
-                見込み額
-                <NumInput value={f.amount} onCommit={(v) => repo.update('fixedCosts', f.id, { amount: v })} />
-              </label>
-              <label>
-                毎月の利用日
-                <DaySelect value={f.day} onChange={(v) => repo.update('fixedCosts', f.id, { day: v })} />
-              </label>
-              <label className="wide">
-                支払い方法
-                <select
-                  value={f.methodId}
-                  onChange={(e) => repo.update('fixedCosts', f.id, { methodId: e.target.value })}
-                >
-                  {methods.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {accounts.length > 0 && (
-                <label className="wide">
-                  引落口座
-                  <select
-                    value={f.accountId ?? ''}
-                    onChange={(e) => repo.update('fixedCosts', f.id, { accountId: e.target.value || undefined })}
-                  >
-                    <option value="">支払い方法に従う（今日時点: {accountName(fixedMethodAccount(f.methodId))}）</option>
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-            </div>
-            {!demo && (
-              <button className="link-btn danger" onClick={() => deleteFixed(f.id)}>
-                削除
-              </button>
-            )}
-          </div>
-        ))}
-        <button
-          className="btn"
-          disabled={methods.length === 0}
-          onClick={() => repo.add('fixedCosts', { name: '新しい固定費', amount: 0, day: 1, methodId: methods[0].id })}
-        >
-          ＋ 固定費を追加
-        </button>
-        <button className="btn" onClick={() => setCheckingFixed(true)}>
-          毎月同額の支払いを確認
-        </button>
-      </section>
-
       {!demo && <RulesSection data={data} />}
 
       {!demo && (
         <section className="card" id="set-data">
-          <h2>データ</h2>
+          <h2>データ管理</h2>
           <p className="muted small">
             {dataNote(syncStatus)}
           </p>
@@ -907,18 +762,25 @@ export function SettingsView({ data }: { data: AppData }) {
               バックアップから復元
               <input type="file" accept="application/json" hidden onChange={upload} />
             </label>
-            <button className="btn" onClick={() => setImporting(true)}>
-              明細を取り込み（Excel・貼り付け）
-            </button>
             <button className="btn danger" onClick={resetAll}>
               データを初期化
             </button>
           </div>
           {message && <p className="hint">{message}</p>}
+          <BulkDelete data={data} />
+          <p className="muted small moved-note">
+            明細の取り込み（Excel・貼り付け）は
+            <button type="button" className="link-btn" onClick={() => onGoto?.('entries')}>
+              「明細」タブ
+            </button>
+            へ、固定費の設定は
+            <button type="button" className="link-btn" onClick={() => onGoto?.('plan')}>
+              「計画」タブ
+            </button>
+            へ移動しました。
+          </p>
         </section>
       )}
-      {checkingFixed && <FixedCheckSheet data={data} onClose={() => setCheckingFixed(false)} />}
-      {importing && <ImportSheet data={data} onClose={() => setImporting(false)} />}
     </div>
   )
 }

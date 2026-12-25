@@ -7,18 +7,21 @@ import { AnnualPlanView } from './AnnualPlanView'
 import { FixedCostsSection } from './FixedCostsSection'
 import { FixedList } from './FixedList'
 import { OutlookCard } from './OutlookCard'
+import { PaySlipView } from './PaySlipView'
 import { PlannedCard } from './PlannedCard'
 
-type Section = 'annual' | 'fixed' | 'planned'
+export type PlanSection = 'annual' | 'fixed' | 'planned' | 'payslips'
+type Section = PlanSection
 const SECTIONS: { id: Section; label: string }[] = [
   { id: 'annual', label: '年間計画' },
   { id: 'fixed', label: '固定費' },
   { id: 'planned', label: '予定の出費' },
+  { id: 'payslips', label: '給与明細' },
 ]
 
-/** 計画タブ: 年間計画（今後12回の見通しを含む）・固定費・予定の出費 */
-export function PlanView({ data, onEntry }: { data: AppData; onEntry: (initial?: Partial<Transaction>) => void }) {
-  const [section, setSection] = useState<Section>('annual')
+/** 計画タブ: 年間計画（今後12回の見通しを含む）・固定費・予定の出費・給与明細 */
+export function PlanView({ data, onEntry, initialSection = 'annual' }: { data: AppData; onEntry: (initial?: Partial<Transaction>) => void; initialSection?: PlanSection }) {
+  const [section, setSection] = useState<Section>(initialSection)
   const today = todayYMD()
   const core = buildCore(data, today)
   const needsSetup = core.summary.income === 0
@@ -45,6 +48,7 @@ export function PlanView({ data, onEntry }: { data: AppData; onEntry: (initial?:
         </>
       )}
       {section === 'planned' && <PlannedCard data={data} cycle={core.cycle} statuses={core.summary.planned} total={core.summary.plannedTotal} onPay={onEntry} />}
+      {section === 'payslips' && <PaySlipView data={data} />}
     </div>
   )
 }

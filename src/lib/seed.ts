@@ -61,5 +61,6 @@ export const seedDataSet = (): DataSet => ({
   methods: SEED_METHODS,
   fixedCosts: [],
   transactions: [],
+  paySlips: [],
   settings: [SEED_SETTINGS],
 })

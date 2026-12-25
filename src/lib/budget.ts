@@ -20,6 +20,10 @@ export interface IncomeStatus {
   /** このサイクルの実額（入力済みの場合） */
   actual?: number
   amount: number
+  /** 給与明細から作った実績のとき: 支給日・振込口座（支給日の収入として数える） */
+  payDate?: YMD
+  accountId?: string
+  source?: 'payslip'
 }
 
 export interface BudgetSummary {
@@ -124,8 +128,9 @@ export function incomeStatuses(members: Member[], incomes: Income[], cycle: Cycl
   return members.map((member) => {
     const estimate = expectedTakeHome(member)
     // 開始日が月ごとに変わっても同じ月のサイクルとして扱えるよう、開始月で突き合わせる
-    const actual = incomes.find((i) => i.memberId === member.id && i.cycleStart.slice(0, 7) === cycle.start.slice(0, 7))?.amount
-    return { member, estimate, actual, amount: actual ?? estimate }
+    const rec = incomes.find((i) => i.memberId === member.id && i.cycleStart.slice(0, 7) === cycle.start.slice(0, 7))
+    const actual = rec?.amount
+    return { member, estimate, actual, amount: actual ?? estimate, ...(rec?.source && { payDate: rec.payDate, accountId: rec.accountId, source: rec.source }) }
   })
 }
 
@@ -481,8 +486,8 @@ export function cycleEvents(
   }
   for (const i of cf.incomes) {
     push(
-      { key: `income:${i.member.id}@${cf.cycle.start}`, kind: 'income', confirmed: i.actual != null, ref: { id: i.member.id }, date: incomeDate(cf.cycle, i.member, settings.cycleStartDay), amount: i.amount, label: `${i.member.name}の手取り` },
-      i.member.accountId,
+      { key: `income:${i.member.id}@${cf.cycle.start}`, kind: 'income', confirmed: i.actual != null, ref: { id: i.member.id }, date: i.payDate ?? incomeDate(cf.cycle, i.member, settings.cycleStartDay), amount: i.amount, label: `${i.member.name}の手取り` },
+      i.accountId ?? i.member.accountId,
     )
   }
   for (const x of cf.extras) {

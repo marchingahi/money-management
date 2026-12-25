@@ -71,6 +71,48 @@ export interface Income {
   /** 対象サイクルの開始日 */
   cycleStart: YMD
   amount: number
+  /** 給与明細から作った収入実績のとき（保存しない派生データ）: 支給日・振込口座・元の明細。支給日の収入として扱い、見込みの代わりに数える */
+  payDate?: YMD
+  accountId?: string
+  source?: 'payslip'
+}
+
+/** 給与明細の項目の区分: 支給 / 控除 / その他支給 / 勤怠・その他情報（合計に含めない） */
+export type PaySlipSection = 'pay' | 'deduct' | 'other' | 'info'
+
+/** 給与明細の内訳 1 項目。空欄は 0 円として、項目自体は残す。マイナスの金額もある */
+export interface PaySlipItem {
+  id: string
+  section: PaySlipSection
+  name: string
+  amount: number
+  /** 区分の合計へ含めるか（支給・控除・その他支給のみ。勤怠・その他情報は常に含めない。基本給の内訳として表示される項目などを外す） */
+  include: boolean
+}
+
+/**
+ * 給与明細（給与・賞与）。対象者・種類・支給年月ごとに 1 件。差引支給額を、支給日の収入実績として、資金繰り・年間計画に反映する
+ * （明細がある期間は、見込みの代わりに数える。口座残高は書き換えない）。
+ */
+export interface PaySlip {
+  id?: string
+  /** 対象者（世帯メンバー） */
+  memberId: string
+  kind: 'salary' | 'bonus'
+  /** 支給年月 'yyyy-MM' */
+  month: string
+  /** 支給日 */
+  payDate: YMD
+  /** 振込口座。未設定は、対象者の振込口座 */
+  accountId?: string
+  /** 項目のテンプレート（自分用 / 妻用） */
+  template?: 'self' | 'spouse'
+  items: PaySlipItem[]
+  /** 明細に書かれた差引支給額（入力したときだけ）。あれば、収入実績はこの額 */
+  statedNet?: number
+  /** 保存時の合計（確認用。計算は items から求め直す） */
+  totals?: { pay: number; deduct: number; other: number; net: number }
+  memo: string
 }
 
 /**

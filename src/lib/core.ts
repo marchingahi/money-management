@@ -28,6 +28,7 @@ import {
   type Outflow,
 } from './budget'
 import { cycleOf, cycleRule, shiftCycle, type Cycle, type CycleRule } from './dates'
+import { applyPaySlips } from './paySlip'
 import { transferNeeds, type TransferNeed } from './transferNeeds'
 import type {
   Account,
@@ -37,6 +38,7 @@ import type {
   Income,
   Member,
   PaymentMethod,
+  PaySlip,
   PlannedExpense,
   Prepayment,
   Settings,
@@ -59,6 +61,8 @@ export interface CoreInput {
   methods: PaymentMethod[]
   fixedCosts: FixedCost[]
   transactions: Transaction[]
+  /** 給与明細。あれば、差引支給額を収入の実績として、見込みの代わりに数える（paySlip.ts を参照） */
+  paySlips?: PaySlip[]
 }
 
 export interface CoreOptions {
@@ -101,8 +105,9 @@ export function buildFlows(input: CoreInput, today: YMD, cyclesForEstimates: Cyc
 }
 
 export function buildCore(input: CoreInput, today: YMD, opts: CoreOptions = {}): Core {
-  const { settings, members, incomes, accounts, transfers, extraIncomes, adjustments, prepayments, planned, methods, fixedCosts, transactions } = input
+  const { settings, members, accounts, transfers, adjustments, prepayments, planned, methods, fixedCosts, transactions } = input
   const rule = cycleRule(settings)
+  const { incomes, extraIncomes } = applyPaySlips(input, rule)
   const cycle = cycleOf(today, rule)
   const incomeCycle = budgetIncomeCycle(cycle, settings)
   const summary = summarize(cycle, today, members, incomes, fixedCosts, transactions, settings, incomeCycle, planned, methods, extraIncomes, prepayments)
@@ -159,9 +164,10 @@ export function budgetImpactFor(
   extraIncomes: ExtraIncome[] = [],
   adjustments: Adjustment[] = [],
   prepayments: Prepayment[] = [],
+  paySlips: PaySlip[] = [],
 ): BudgetImpact {
   const core = buildCore(
-    { settings, members, incomes: incomeRecords, accounts, transfers, extraIncomes, adjustments, prepayments, planned, methods, fixedCosts, transactions: txs },
+    { settings, members, incomes: incomeRecords, accounts, transfers, extraIncomes, adjustments, prepayments, planned, methods, fixedCosts, transactions: txs, paySlips },
     today,
   )
   return { remaining: core.summary.remaining, accounts: core.carries?.[0]?.accounts.map((c) => ({ account: c.account, closing: c.closing })) ?? [] }

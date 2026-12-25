@@ -3,7 +3,7 @@ import { missingLegacySnapshots } from './lib/balanceHistory'
 import { convertLegacy, type DataSet, type LegacyData } from './lib/legacy'
 import { migratePrepaymentKeys } from './lib/prepaymentMigration'
 import { SEED_MEMBERS, SEED_METHODS, SEED_SETTINGS } from './lib/seed'
-import type { Account, Adjustment, BalanceSnapshot, ExtraIncome, Prepayment, PlannedExpense, Transfer, FixedCost, Income, Member, PaymentMethod, Settings, Transaction } from './lib/types'
+import type { Account, Adjustment, BalanceSnapshot, ExtraIncome, Prepayment, PlannedExpense, Transfer, FixedCost, Income, Member, PaymentMethod, PaySlip, Settings, Transaction } from './lib/types'
 
 /** 同期のためにすべてのレコードが持つ項目 */
 export interface SyncMeta {
@@ -19,7 +19,7 @@ export interface SyncMeta {
 
 type Stored<T> = T & SyncMeta & { id: string }
 
-export const TABLES = ['members', 'incomes', 'accounts', 'balanceSnapshots', 'transfers', 'extraIncomes', 'adjustments', 'prepayments', 'planned', 'methods', 'fixedCosts', 'transactions', 'settings'] as const
+export const TABLES = ['members', 'incomes', 'accounts', 'balanceSnapshots', 'transfers', 'extraIncomes', 'adjustments', 'prepayments', 'planned', 'methods', 'fixedCosts', 'transactions', 'paySlips', 'settings'] as const
 export type TableName = (typeof TABLES)[number]
 
 export interface Records {
@@ -35,6 +35,7 @@ export interface Records {
   methods: PaymentMethod
   fixedCosts: FixedCost
   transactions: Transaction
+  paySlips: PaySlip
   settings: Settings
 }
 
@@ -168,6 +169,9 @@ db.version(8)
     })
   })
 
+// v9: 給与明細（既存のデータは変えない。新しいテーブルを足すだけ）
+db.version(9).stores({ paySlips: 'id, _dirty, memberId, payDate' })
+
 export interface Backup extends DataSet {
   version: 2
   exportedAt: string
@@ -194,6 +198,7 @@ export async function exportBackup(): Promise<Backup> {
     methods: strip(await db.methods.toArray()),
     fixedCosts: strip(await db.fixedCosts.toArray()),
     transactions: strip(await db.transactions.toArray()),
+    paySlips: strip(await db.paySlips.toArray()),
     settings: strip(await db.settings.toArray()),
   }
 }
@@ -214,6 +219,8 @@ export function backupToDataSet(raw: unknown): DataSet {
       adjustments: b.adjustments ?? [],
       prepayments: b.prepayments ?? [],
       planned: b.planned ?? [],
+      // 給与明細がない頃のバックアップは、空として読む
+      paySlips: b.paySlips ?? [],
     }
   }
   if (data?.version === 1) return convertLegacy(raw as LegacyData).data

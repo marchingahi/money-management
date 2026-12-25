@@ -162,5 +162,6 @@ export function buildDemoData(today: YMD): AppData {
     methods: withAccountMethods(withMeta(methods), withMeta(accounts)),
     fixedCosts: withMeta(fixedCosts),
     transactions: withMeta(transactions),
+    paySlips: [],
   }
 }

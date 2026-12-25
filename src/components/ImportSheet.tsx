@@ -116,6 +116,7 @@ export function ImportSheet({ data, onClose }: Props) {
       data.extraIncomes,
       data.adjustments,
       data.prepayments,
+      data.paySlips,
     ] as const
     return {
       before: budgetImpactFor(data.transactions, ...args),

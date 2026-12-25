@@ -8,16 +8,18 @@ import {
   buildDrafts,
   canFillCategory,
   canFillMemo,
+  canFillPaymentMonth,
   draftAmount,
   effectiveCategory,
   looksLikeRefund,
   parseStatement,
+  paymentMonthInfo,
   planPaste,
   type DraftStatus,
   type PasteDraft,
   type PasteParse,
 } from '../lib/pasteImport'
-import { CATEGORIES } from '../lib/types'
+import { CATEGORIES, type PaymentMethod } from '../lib/types'
 import { repo } from '../repo'
 import { yen, type AppData } from '../useData'
 
@@ -33,6 +35,46 @@ const STATUS_LABEL: Record<DraftStatus, string> = {
 }
 
 const monthLabel = (ym: string) => `${ym.slice(0, 4)}年${Number(ym.slice(5))}月`
+
+/** 明細ごとの支払月。計算（締め日・引落日）と違う指定には、そのことが分かる表示を付ける */
+function PaymentMonthField({
+  d,
+  method,
+  locked,
+  onChange,
+}: {
+  d: PasteDraft
+  method: PaymentMethod
+  locked: boolean
+  onChange: (paymentMonth: string | undefined) => void
+}) {
+  const info = paymentMonthInfo(d, method)
+  return (
+    <div className="field paste-pm">
+      <span className="field-label">
+        支払月
+        {info.differs && <span className="badge est guess">計算と違う</span>}
+      </span>
+      <div className="paste-pm-row">
+        <input type="month" aria-label="支払月" value={d.paymentMonth ?? ''} disabled={locked} onChange={(e) => onChange(e.target.value || undefined)} />
+        {d.paymentMonth && !locked && (
+          <button className="link-btn" onClick={() => onChange(undefined)}>
+            計算に戻す
+          </button>
+        )}
+      </div>
+      <span className="muted small">
+        {d.paymentMonth
+          ? info.differs
+            ? `指定: ${monthLabel(d.paymentMonth)}払い（計算では${monthLabel(info.calculated!)}払い）`
+            : `指定: ${monthLabel(d.paymentMonth)}払い（計算と同じ）`
+          : info.calculated
+            ? `未指定: 締め日・引落日から計算（${monthLabel(info.calculated)}払い）`
+            : ''}
+      </span>
+    </div>
+  )
+}
 
 /** カード会社の Web 会員メニューからコピーした明細（店名・利用日・金額の 3 行 1 組）を貼り付けて取り込む */
 export function PasteImport({ data }: Props) {
@@ -70,7 +112,7 @@ export function PasteImport({ data }: Props) {
     }
     setError('')
     setParsed(p)
-    setDrafts(buildDrafts(p.rows, data.transactions, data.settings.fixedIgnored))
+    setDrafts(buildDrafts(p.rows, data.transactions, data.settings.fixedIgnored, isCredit && paymentMonth ? paymentMonth : undefined))
     // 貼り付けた明細のテキストそのものは、確認画面に進んだら手元に残さない
     setText('')
   }
@@ -90,8 +132,8 @@ export function PasteImport({ data }: Props) {
   }
 
   const plan = useMemo(
-    () => (parsed && method ? planPaste(drafts, method, paymentMonth || undefined, data.transactions, parsed.newestFirst) : null),
-    [parsed, method, drafts, paymentMonth, data.transactions],
+    () => (parsed && method ? planPaste(drafts, method, data.transactions, parsed.newestFirst) : null),
+    [parsed, method, drafts, data.transactions],
   )
 
   const patch = (id: number, changes: Partial<PasteDraft>) => setDrafts((ds) => ds.map((d) => (d.id === id ? { ...d, ...changes } : d)))
@@ -101,6 +143,9 @@ export function PasteImport({ data }: Props) {
   const newCount = resolutions.filter((r) => r.status === 'new').length
   const memoFillable = drafts.filter((_, i) => resolutions[i]?.status === 'maybe' && resolutions[i].match && canFillMemo(resolutions[i].match!)).length
   const categoryFillable = drafts.filter((d, i) => resolutions[i]?.status === 'maybe' && resolutions[i].match && canFillCategory(resolutions[i].match!, d)).length
+  const paymentMonthFillable = drafts.filter((d, i) => resolutions[i]?.status === 'maybe' && resolutions[i].match && canFillPaymentMonth(resolutions[i].match!, d, method)).length
+  // 貼り付け前の初期値から、明細ごとに変えたもの
+  const changedMonths = isCredit ? drafts.filter((d) => d.paymentMonth !== (paymentMonth || undefined)).length : 0
   const maybeCount = resolutions.filter((r) => r.status === 'maybe').length
 
   const actionCount = plan ? plan.adds.length + plan.updates.length : 0
@@ -157,11 +202,11 @@ export function PasteImport({ data }: Props) {
             </select>
           </label>
           <label className="field">
-            <span className="field-label">支払月（任意）</span>
+            <span className="field-label">支払月の初期値（任意）</span>
             <input type="month" value={paymentMonth} disabled={!isCredit} onChange={(e) => setPaymentMonth(e.target.value)} />
             <span className="muted small">
               {isCredit
-                ? '未指定なら、支払い方法の締め日・引落日から計算します。指定すると、取り込む全ての明細の引落月にします。'
+                ? '未指定なら、支払い方法の締め日・引落日から計算します。指定すると全明細の初期値にし、確認画面で明細ごとに変更できます。'
                 : 'クレジット以外の支払い方法では、支払月は使いません。'}
             </span>
           </label>
@@ -185,9 +230,16 @@ export function PasteImport({ data }: Props) {
       {parsed && plan && method && (
         <>
           <p className="import-summary">
-            {parsed.rows.length}件を読み取りました（{method.name}
-            {paymentMonth && isCredit ? `・${monthLabel(paymentMonth)}払い` : ''}）
+            {parsed.rows.length}件を読み取りました（{method.name}）
           </p>
+          {isCredit && (
+            <p className="muted small">
+              {paymentMonth
+                ? `支払月の初期値: ${monthLabel(paymentMonth)}払い（明細ごとに変更できます）`
+                : '支払月の初期値: 未指定（締め日・引落日から計算。明細ごとに指定できます）'}
+              {changedMonths > 0 && `。${changedMonths}件は個別に変更済みです`}
+            </p>
+          )}
 
           <dl className="breakdown import-plan">
             <div>
@@ -265,12 +317,21 @@ export function PasteImport({ data }: Props) {
                     </button>
                     <button
                       className="btn"
-                      onClick={() => setDrafts((ds) => bulkFill(bulkFill(ds, resolutions, 'memo', false), resolutions, 'category', false))}
+                      disabled={paymentMonthFillable === 0}
+                      onClick={() => setDrafts((ds) => bulkFill(ds, resolutions, 'paymentMonth', true, method))}
+                    >
+                      支払月をまとめて更新（{paymentMonthFillable}件）
+                    </button>
+                    <button
+                      className="btn"
+                      onClick={() =>
+                        setDrafts((ds) => bulkFill(bulkFill(bulkFill(ds, resolutions, 'memo', false), resolutions, 'category', false), resolutions, 'paymentMonth', false, method))
+                      }
                     >
                       補完をすべて解除
                     </button>
                   </div>
-                  <p className="muted small">補完は、既存のメモが空のもの・既存のカテゴリが未分類で補うカテゴリが決まっているものだけです。補完を選んだ明細は、新規としては取り込みません。</p>
+                  <p className="muted small">補完は、既存のメモが空のもの・既存のカテゴリが未分類で補うカテゴリが決まっているもの・支払月が指定と違うものだけです。補完を選んだ明細は、新規としては取り込みません。</p>
                 </>
               )}
             </div>
@@ -294,7 +355,7 @@ export function PasteImport({ data }: Props) {
                           checked={r.willAdd}
                           disabled={locked}
                           // 新規として取り込むなら、既存の明細は変更しない（補完は外す）
-                          onChange={(e) => patch(d.id, { include: e.target.checked, ...(e.target.checked && r.status === 'maybe' && { fillMemo: false, fillCategory: false }) })}
+                          onChange={(e) => patch(d.id, { include: e.target.checked, ...(e.target.checked && r.status === 'maybe' && { fillMemo: false, fillCategory: false, fillPaymentMonth: false }) })}
                           aria-label={`${d.store}を取り込む`}
                         />
                         <span>{r.status === 'maybe' ? 'それでも新規として取り込む' : '取り込む'}</span>
@@ -363,6 +424,10 @@ export function PasteImport({ data }: Props) {
                     </div>
                   </div>
 
+                  {isCredit && (
+                    <PaymentMonthField d={d} method={method} locked={r.status === 'duplicate'} onChange={(pm) => patch(d.id, { paymentMonth: pm, ...(pm == null && { fillPaymentMonth: false }) })} />
+                  )}
+
                   {r.status === 'maybe' && r.match && (
                     <div className="cf-warn paste-match">
                       <p>
@@ -394,7 +459,19 @@ export function PasteImport({ data }: Props) {
                           )}
                         </>
                       )}
-                      {(d.fillMemo || d.fillCategory) && <p className="muted small">補完を選んだため、新規としては取り込みません。</p>}
+                      {canFillPaymentMonth(r.match, d, method) && (
+                        <label className="settle-item">
+                          <input
+                            type="checkbox"
+                            checked={d.fillPaymentMonth}
+                            onChange={(e) => patch(d.id, { fillPaymentMonth: e.target.checked, ...(e.target.checked && { include: false }) })}
+                          />
+                          <span>
+                            既存の支払月（{r.match.paymentMonth ? monthLabel(r.match.paymentMonth) : '計算どおり'}）を「{monthLabel(d.paymentMonth!)}」に更新する
+                          </span>
+                        </label>
+                      )}
+                      {(d.fillMemo || d.fillCategory || d.fillPaymentMonth) && <p className="muted small">補完を選んだため、新規としては取り込みません。</p>}
                       {r.match.memo.trim() !== '' && r.match.category !== UNCATEGORIZED && (
                         <p className="muted small">メモもカテゴリも入っているため、既存の明細は変更しません。</p>
                       )}

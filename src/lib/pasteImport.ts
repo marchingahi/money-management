@@ -1,3 +1,4 @@
+import { defaultPaymentMonth } from './billing'
 import { normalize, UNCATEGORIZED } from './excelImport'
 import { detectFixedCandidates } from './fixedDetect'
 import { FIXED_CATEGORY, type PaymentMethod, type Transaction, type YMD } from './types'
@@ -127,6 +128,10 @@ export interface PasteDraft {
   /** 登録済みの可能性がある既存の明細に補う */
   fillMemo: boolean
   fillCategory: boolean
+  /** 引落月の指定（'yyyy-MM'）。未指定なら、支払い方法の締め日・引落日から計算する（クレジットのみ） */
+  paymentMonth?: string
+  /** 登録済みの可能性の既存明細の引落月を、この明細の引落月に更新する */
+  fillPaymentMonth: boolean
 }
 
 export const draftAmount = (d: PasteDraft) => parseAmountText(d.amountText)
@@ -142,7 +147,13 @@ export const canFillCategory = (existing: Pick<Transaction, 'category'>, d: Pick
   existing.category === UNCATEGORIZED && effectiveCategory(d) !== UNCATEGORIZED
 
 /** 解析した明細から、確認画面の初期状態を作る。カテゴリ・固定費は過去の支出から推定する */
-export function buildDrafts(rows: PasteRow[], existing: Transaction[], fixedIgnored: readonly string[] = []): PasteDraft[] {
+export function buildDrafts(
+  rows: PasteRow[],
+  existing: Transaction[],
+  fixedIgnored: readonly string[] = [],
+  /** 全明細の引落月の初期値（任意）。確認画面で明細ごとに変えられる */
+  paymentMonth?: string,
+): PasteDraft[] {
   const drafts: PasteDraft[] = rows.map((r, i) => {
     const guess = guessCategory(r.store, existing)
     const fixedByHistory = guess === FIXED_CATEGORY
@@ -158,6 +169,8 @@ export function buildDrafts(rows: PasteRow[], existing: Transaction[], fixedIgno
       fixedGuessed: fixedByHistory,
       fillMemo: false,
       fillCategory: false,
+      fillPaymentMonth: false,
+      ...(paymentMonth && { paymentMonth }),
     }
   })
 
@@ -202,13 +215,32 @@ export function bulkInclude(drafts: PasteDraft[], resolutions: DraftResolution[]
  * 「登録済みの可能性」のうち補えるものに、メモ／カテゴリの補完をまとめて設定する（on=false で解除）。
  * 補完を選んだ明細は新規として取り込まない。
  */
-export function bulkFill(drafts: PasteDraft[], resolutions: DraftResolution[], field: 'memo' | 'category', on: boolean): PasteDraft[] {
+export function bulkFill(
+  drafts: PasteDraft[],
+  resolutions: DraftResolution[],
+  field: 'memo' | 'category' | 'paymentMonth',
+  on: boolean,
+  method?: PaymentMethod,
+): PasteDraft[] {
   return drafts.map((d, i) => {
     const r = resolutions[i]
     if (r?.status !== 'maybe' || !r.match) return d
     if (field === 'memo') return canFillMemo(r.match) ? { ...d, fillMemo: on, ...(on && { include: false }) } : d
+    if (field === 'paymentMonth') return canFillPaymentMonth(r.match, d, method) ? { ...d, fillPaymentMonth: on, ...(on && { include: false }) } : d
     return canFillCategory(r.match, d) ? { ...d, fillCategory: on, ...(on && { include: false }) } : d
   })
+}
+
+/** 引落月を直した明細の、計算結果との比較（クレジットのみ。指定が無い・計算と同じなら differs=false） */
+export function paymentMonthInfo(d: Pick<PasteDraft, 'date' | 'paymentMonth'>, method: PaymentMethod) {
+  const calculated = d.date ? defaultPaymentMonth(d.date, method) : null
+  return { calculated, specified: method.kind === 'credit' ? d.paymentMonth : undefined, differs: method.kind === 'credit' && !!d.paymentMonth && calculated != null && d.paymentMonth !== calculated }
+}
+
+/** 既存の明細の引落月が、貼り付けた明細で指定した引落月と違うなら、更新できる */
+export function canFillPaymentMonth(existing: Pick<Transaction, 'date' | 'paymentMonth'>, d: Pick<PasteDraft, 'paymentMonth'>, method?: PaymentMethod) {
+  if (!method || method.kind !== 'credit' || !d.paymentMonth) return false
+  return (existing.paymentMonth ?? defaultPaymentMonth(existing.date, method)) !== d.paymentMonth
 }
 
 export const PASTE_KEY_PREFIX = 'paste|'
@@ -226,6 +258,7 @@ export function resolveDrafts(
   methodId: string,
   existing: (Transaction & { id: string })[],
   newestFirst: boolean,
+  method?: PaymentMethod,
 ): DraftResolution[] {
   const byKey = new Map(existing.flatMap((t) => (t.importKey ? [[t.importKey, t] as const] : [])))
   // 日付・支払い方法・金額が同じ既存の明細（貼り付け取り込みのキーを持つものは、キーの一致で判断するので除く）
@@ -265,6 +298,7 @@ export function resolveDrafts(
       const patch: Partial<Transaction> = {}
       if (d.fillMemo && canFillMemo(candidate)) patch.memo = normalize(d.store)
       if (d.fillCategory && canFillCategory(candidate, d)) patch.category = effectiveCategory(d)
+      if (d.fillPaymentMonth && canFillPaymentMonth(candidate, d, method)) patch.paymentMonth = d.paymentMonth
       const fills = Object.keys(patch).length > 0
       // 取り込みキーが無い既存の明細には付けておく（次に貼り付けたときに重複と分かる。Excel のキーがある明細は残す）
       if (fills && !candidate.importKey) patch.importKey = importKey
@@ -301,16 +335,14 @@ export function pasteTxId(importKey: string): string {
 }
 
 /**
- * @param paymentMonth 指定したときだけ、取り込む全明細（クレジット）の引落月にする。未指定なら締め日・引落日から計算
  */
 export function planPaste(
   drafts: PasteDraft[],
   method: PaymentMethod,
-  paymentMonth: string | undefined,
   existing: (Transaction & { id: string })[],
   newestFirst: boolean,
 ): PastePlan {
-  const resolutions = resolveDrafts(drafts, method.id!, existing, newestFirst)
+  const resolutions = resolveDrafts(drafts, method.id!, existing, newestFirst, method)
   const adds: PastePlan['adds'] = []
   const updates: PastePlan['updates'] = []
   const counts = { new: 0, duplicate: 0, maybe: 0, invalid: 0, excluded: 0, total: 0 }
@@ -331,7 +363,7 @@ export function planPaste(
       category: d.fixed ? FIXED_CATEGORY : d.category,
       methodId: method.id!,
       memo: normalize(d.store),
-      ...(paymentMonth && method.kind === 'credit' && { paymentMonth }),
+      ...(d.paymentMonth && method.kind === 'credit' && { paymentMonth: d.paymentMonth }),
       importKey: r.importKey,
     })
   })

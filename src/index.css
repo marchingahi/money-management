@@ -352,6 +352,8 @@ button:active:not(:disabled) { opacity: 0.8; }
 /* 明細の貼り付け取り込み */
 .import-mode { margin: 12px 0 4px; }
 .paste-area { min-height: 180px; resize: vertical; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 16px; line-height: 1.5; width: 100%; }
+.paste-pm .paste-pm-row { display: flex; align-items: center; gap: 8px; }
+.paste-pm input[type='month'] { flex: 1; }
 .paste-bulk { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; gap: 6px; }
 .paste-bulk .btn-row { margin-top: 2px; }
 .paste-bulk .btn { flex: 1 1 140px; font-size: 13px; text-align: center; }

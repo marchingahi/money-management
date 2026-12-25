@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { UNCATEGORIZED } from './excelImport'
+import { billingOf, defaultPaymentMonth, entryPaymentMonth } from './billing'
 import {
   bulkFill,
+  canFillPaymentMonth,
+  paymentMonthInfo,
   bulkInclude,
   buildDrafts,
   canFillCategory,
@@ -27,7 +30,7 @@ const SAMPLE = `利用日が新しい順
 1,400円
 `
 
-const card = { id: 'paypay', name: 'PayPayカード', kind: 'credit' } as PaymentMethod
+const card = { id: "paypay", name: "PayPayカード", kind: "credit", closingDay: 31, paymentDay: 27, monthOffset: 1 } as PaymentMethod
 const tx = (o: Partial<Transaction> & { id: string }): Transaction & { id: string } => ({
   date: '2026-12-01',
   amount: 100,
@@ -41,9 +44,10 @@ const drafts = (text: string, existing: (Transaction & { id: string })[] = []) =
   return { p, d: buildDrafts(p.rows, existing) }
 }
 const plan = (text: string, existing: (Transaction & { id: string })[] = [], month?: string, tweak?: (d: PasteDraft[]) => void) => {
-  const { p, d } = drafts(text, existing)
+  const p = parseStatement(text)
+  const d = buildDrafts(p.rows, existing, [], month)
   tweak?.(d)
-  return planPaste(d, card, month, existing, p.newestFirst)
+  return planPaste(d, card, existing, p.newestFirst)
 }
 
 describe('parseStatement', () => {
@@ -337,12 +341,12 @@ describe('一括操作', () => {
     const filled = bulkFill(withInclude, r, 'memo', true)
     expect(filled.map((x) => x.fillMemo)).toEqual([true, true, false])
     expect(filled[0].include).toBe(false)
-    const out = planPaste(filled, card, undefined, existing, p.newestFirst)
+    const out = planPaste(filled, card, existing, p.newestFirst)
     expect(out.updates.map((u) => u.id).sort()).toEqual(['m1', 'x1'])
     expect(out.adds.map((a) => a.memo)).toEqual(['新店'])
     // 個別に外す
     const one = filled.map((x, i) => (i === 1 ? { ...x, fillMemo: false } : x))
-    expect(planPaste(one, card, undefined, existing, p.newestFirst).updates.map((u) => u.id)).toEqual(['x1'])
+    expect(planPaste(one, card, existing, p.newestFirst).updates.map((u) => u.id)).toEqual(['x1'])
   })
 
   it('カテゴリは、既存が未分類で補うカテゴリが決まっているものだけまとめて補う', () => {
@@ -351,7 +355,7 @@ describe('一括操作', () => {
     const filled = bulkFill(d, r, 'category', true)
     // 1件目: 既存は未分類・推定は食費 → 補える。2件目: 既存が外食 → 補えない
     expect(filled.map((x) => x.fillCategory)).toEqual([true, false, false])
-    const out = planPaste(filled, card, undefined, existing, p.newestFirst)
+    const out = planPaste(filled, card, existing, p.newestFirst)
     expect(out.updates).toEqual([{ id: 'x1', patch: { category: '食費', importKey: expect.any(String) } }])
     // 解除
     const cleared = bulkFill(filled, r, 'category', false)
@@ -385,5 +389,116 @@ describe('planPaste（入力の直し）', () => {
     const p = plan('返金店\n2026年12月3日\n-500円')
     expect(p.adds[0].amount).toBe(-500)
     expect(p.counts.total).toBe(-500)
+  })
+})
+
+describe('支払月（明細ごとの指定）', () => {
+  // 2026年11月30日利用。通常は12月支払いだが、実際の明細では2027年1月支払い分に入るケース
+  const NOV30 = 'ショップZ\n2026年11月30日\n3,000円\nショップY\n2026年11月29日\n500円'
+
+  it('計算上の引落月（締め日31日・翌月27日払い）は、11/30利用なら2026年12月', () => {
+    expect(defaultPaymentMonth('2026-11-30', card)).toBe('2026-12')
+    expect(defaultPaymentMonth('2026-12-01', card)).toBe('2027-01')
+    expect(defaultPaymentMonth('2026-11-30', { ...card, kind: 'debit' } as PaymentMethod)).toBeNull()
+  })
+
+  it('貼り付け前の指定は初期値。明細ごとに変えられ、利用日はそのまま', () => {
+    const p = parseStatement(NOV30)
+    const d = buildDrafts(p.rows, [], [], '2026-12')
+    expect(d.map((x) => x.paymentMonth)).toEqual(['2026-12', '2026-12'])
+    d[0].paymentMonth = '2027-01'
+    const out = planPaste(d, card, [], p.newestFirst)
+    expect(out.adds[0]).toMatchObject({ date: '2026-11-30', amount: 3000, paymentMonth: '2027-01' })
+    expect(out.adds[1]).toMatchObject({ date: '2026-11-29', paymentMonth: '2026-12' })
+  })
+
+  it('未指定の明細は paymentMonth を付けない（従来どおり締め日・引落日から計算）', () => {
+    const out = plan(NOV30)
+    expect(out.adds.every((t) => t.paymentMonth === undefined)).toBe(true)
+    const some = plan(NOV30, [], undefined, (d) => {
+      d[0].paymentMonth = '2027-01'
+    })
+    expect(some.adds[0].paymentMonth).toBe('2027-01')
+    expect(some.adds[1].paymentMonth).toBeUndefined()
+  })
+
+  it('計算と違う指定は differs で分かる。同じ指定・未指定・クレジット以外は違わない', () => {
+    expect(paymentMonthInfo({ date: '2026-11-30', paymentMonth: '2027-01' }, card)).toMatchObject({ calculated: '2026-12', differs: true })
+    expect(paymentMonthInfo({ date: '2026-11-30', paymentMonth: '2026-12' }, card).differs).toBe(false)
+    expect(paymentMonthInfo({ date: '2026-11-30' }, card).differs).toBe(false)
+    expect(paymentMonthInfo({ date: '2026-11-30', paymentMonth: '2027-01' }, { ...card, kind: 'debit' } as PaymentMethod).differs).toBe(false)
+  })
+
+  it('クレジット以外の支払い方法には支払月を付けない', () => {
+    const p = parseStatement('店\n2026年11月30日\n100円')
+    const d = buildDrafts(p.rows, [], [], '2027-01')
+    const out = planPaste(d, { ...card, kind: 'debit' } as PaymentMethod, [], p.newestFirst)
+    expect(out.adds[0].paymentMonth).toBeUndefined()
+  })
+
+  describe('登録済みの可能性の既存明細の支払月', () => {
+    const TEXT = 'ショップZ\n2026年11月30日\n3,000円'
+    const existing = tx({ id: 'e1', date: '2026-11-30', amount: 3000, memo: 'ショップZ', category: '食費' })
+    const run = (tweak: (d: PasteDraft[]) => void, ex = existing) => {
+      const p = parseStatement(TEXT)
+      const d = buildDrafts(p.rows, [ex], [], '2027-01')
+      tweak(d)
+      return planPaste(d, card, [ex], p.newestFirst)
+    }
+
+    it('既存が計算どおり（12月）で実際の明細が1月なら、選んだときだけ更新できる', () => {
+      expect(canFillPaymentMonth(existing, { paymentMonth: '2027-01' }, card)).toBe(true)
+      expect(run(() => {}).updates).toEqual([])
+      const out = run((d) => {
+        d[0].fillPaymentMonth = true
+      })
+      expect(out.updates).toEqual([{ id: 'e1', patch: { paymentMonth: '2027-01', importKey: expect.any(String) } }])
+      expect(out.adds).toHaveLength(0)
+    })
+
+    it('更新を選んだ明細は新規として取り込まない（新規を選んでいても更新だけ）', () => {
+      const out = run((d) => {
+        d[0].include = true
+        d[0].fillPaymentMonth = true
+      })
+      expect(out.adds).toHaveLength(0)
+      expect(out.updates).toHaveLength(1)
+    })
+
+    it('既存がすでに同じ支払月なら更新の対象にならない', () => {
+      const same = { ...existing, paymentMonth: '2027-01' }
+      expect(canFillPaymentMonth(same, { paymentMonth: '2027-01' }, card)).toBe(false)
+      expect(run((d) => (d[0].fillPaymentMonth = true), same).updates).toEqual([])
+    })
+
+    it('一括操作でまとめて更新・解除できる', () => {
+      const p = parseStatement(TEXT)
+      const d = buildDrafts(p.rows, [existing], [], '2027-01')
+      const r = resolveDrafts(d, 'paypay', [existing], p.newestFirst, card)
+      const on = bulkFill(d, r, 'paymentMonth', true, card)
+      expect(on[0].fillPaymentMonth).toBe(true)
+      expect(bulkFill(on, r, 'paymentMonth', false, card)[0].fillPaymentMonth).toBe(false)
+    })
+  })
+})
+
+describe('支出の編集画面の引落月（entryPaymentMonth）', () => {
+  const initial = { date: '2026-11-30', methodId: 'paypay', paymentMonth: '2027-01' }
+  it('操作していなければ、利用日と支払い方法が同じ間だけ保存済みの指定を引き継ぐ（現行仕様）', () => {
+    expect(entryPaymentMonth(initial, '2026-11-30', 'paypay', null)).toBe('2027-01')
+    expect(entryPaymentMonth(initial, '2026-12-01', 'paypay', null)).toBeUndefined()
+    expect(entryPaymentMonth(initial, '2026-11-30', 'jal', null)).toBeUndefined()
+    expect(entryPaymentMonth(undefined, '2026-11-30', 'paypay', null)).toBeUndefined()
+  })
+  it('指定・解除ができ、利用日や支払い方法を変えても指定は残る', () => {
+    expect(entryPaymentMonth({ ...initial, paymentMonth: undefined }, '2026-11-30', 'paypay', '2027-01')).toBe('2027-01')
+    expect(entryPaymentMonth(initial, '2026-11-30', 'paypay', '')).toBeUndefined()
+    expect(entryPaymentMonth(initial, '2026-12-05', 'jal', '2027-02')).toBe('2027-02')
+  })
+  it('2026年11月30日利用・2027年1月支払いは、締め日・引落日の計算ではなく指定した月の引落日になる', () => {
+    const calc = billingOf('2026-11-30', card)
+    const given = billingOf('2026-11-30', card, '2027-01')
+    expect(calc.paymentDate.slice(0, 7)).toBe('2026-12')
+    expect(given.paymentDate.slice(0, 7)).toBe('2027-01')
   })
 })

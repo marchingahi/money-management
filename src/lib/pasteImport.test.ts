@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { UNCATEGORIZED } from './excelImport'
 import {
+  bulkFill,
+  bulkInclude,
   buildDrafts,
+  canFillCategory,
+  resolveDrafts,
   guessCategory,
   looksLikeRefund,
   parseAmountText,
@@ -234,6 +238,124 @@ describe('planPaste（既存の明細との一致）', () => {
     const p = plan(text, [excel])
     expect(p.counts.maybe).toBe(1)
     expect(p.counts.new).toBe(1)
+  })
+})
+
+describe('planPaste（補完と新規取り込みの排他）', () => {
+  const excel = tx({ id: 'x1', date: '2026-12-22', amount: 200, memo: '', category: UNCATEGORIZED, importKey: '2026-12-22|PayPay|200|0#1' })
+  const history = [tx({ id: 'h', memo: '店名A', category: '食費' })]
+  const ONE = '店名A\n2026年12月22日\n200円'
+
+  it('補完を選んだ明細は、新規としても取り込むと選んでいても、補完だけが実行される', () => {
+    const p = plan(ONE, [excel, ...history], undefined, (d) => {
+      d[0].include = true
+      d[0].fillMemo = true
+    })
+    expect(p.adds).toHaveLength(0)
+    expect(p.updates).toEqual([{ id: 'x1', patch: { memo: '店名A' } }])
+    const q = plan(ONE, [excel, ...history], undefined, (d) => {
+      d[0].include = true
+      d[0].fillCategory = true
+    })
+    expect(q.adds).toHaveLength(0)
+    expect(q.updates).toHaveLength(1)
+  })
+
+  it('新規として取り込む明細は、既存の明細を更新しない', () => {
+    const p = plan(ONE, [excel, ...history], undefined, (d) => {
+      d[0].include = true
+    })
+    expect(p.adds).toHaveLength(1)
+    expect(p.updates).toEqual([])
+  })
+
+  it('補完も新規取り込みも選ばなければ、何もしない', () => {
+    const p = plan(ONE, [excel, ...history])
+    expect(p.adds).toHaveLength(0)
+    expect(p.updates).toEqual([])
+  })
+
+  it('補うカテゴリが未分類のままなら、カテゴリ補完は実行されない（メモ補完だけが有効）', () => {
+    const noHistory = plan(ONE, [excel], undefined, (d) => {
+      d[0].fillCategory = true
+    })
+    expect(noHistory.updates).toEqual([])
+    const both = plan(ONE, [excel], undefined, (d) => {
+      d[0].fillCategory = true
+      d[0].fillMemo = true
+    })
+    expect(both.updates[0].patch).toEqual({ memo: '店名A' })
+  })
+
+  it('確認画面でカテゴリまたは固定費を選べば、その内容で補完できる', () => {
+    const chosen = plan(ONE, [excel], undefined, (d) => {
+      d[0].category = '外食'
+      d[0].fillCategory = true
+    })
+    expect(chosen.updates[0].patch).toEqual({ category: '外食' })
+    const fixed = plan(ONE, [excel], undefined, (d) => {
+      d[0].fixed = true
+      d[0].fillCategory = true
+    })
+    expect(fixed.updates[0].patch).toEqual({ category: FIXED_CATEGORY })
+  })
+
+  it('canFillCategory: 既存が未分類で、補うカテゴリが未分類以外のときだけ', () => {
+    expect(canFillCategory({ category: UNCATEGORIZED }, { category: UNCATEGORIZED, fixed: false })).toBe(false)
+    expect(canFillCategory({ category: UNCATEGORIZED }, { category: '食費', fixed: false })).toBe(true)
+    expect(canFillCategory({ category: UNCATEGORIZED }, { category: UNCATEGORIZED, fixed: true })).toBe(true)
+    expect(canFillCategory({ category: '食費' }, { category: '外食', fixed: false })).toBe(false)
+  })
+})
+
+describe('一括操作', () => {
+  const excelA = tx({ id: 'x1', date: '2026-12-22', amount: 200, memo: '', category: UNCATEGORIZED })
+  const manualB = tx({ id: 'm1', date: '2026-12-21', amount: 1400, memo: '', category: '外食' })
+  const text = `${SAMPLE}\n新店\n2026年12月20日\n700円`
+  const history = [tx({ id: 'h', memo: '店名A', category: '食費' })]
+  const setup = () => {
+    const existing = [excelA, manualB, ...history]
+    const p = parseStatement(text)
+    return { existing, p, d: buildDrafts(p.rows, existing) }
+  }
+  const res = (d: PasteDraft[], existing: (Transaction & { id: string })[], newestFirst: boolean) => resolveDrafts(d, 'paypay', existing, newestFirst)
+
+  it('新規をすべて取り込む／すべて外す（登録済みの可能性・取り込み済みには影響しない）', () => {
+    const { existing, p, d } = setup()
+    const r = res(d, existing, p.newestFirst)
+    expect(r.map((x) => x.status)).toEqual(['maybe', 'maybe', 'new'])
+    const off = bulkInclude(d, r, false)
+    expect(off.map((x) => x.include)).toEqual([undefined, undefined, false])
+    const on = bulkInclude(off, r, true)
+    expect(on.map((x) => x.include)).toEqual([undefined, undefined, true])
+  })
+
+  it('メモを補えるものだけまとめて補い、補った明細は新規として取り込まない。あとから個別に外せる', () => {
+    const { existing, p, d } = setup()
+    const r = res(d, existing, p.newestFirst)
+    const withInclude = d.map((x) => ({ ...x, include: true }))
+    const filled = bulkFill(withInclude, r, 'memo', true)
+    expect(filled.map((x) => x.fillMemo)).toEqual([true, true, false])
+    expect(filled[0].include).toBe(false)
+    const out = planPaste(filled, card, undefined, existing, p.newestFirst)
+    expect(out.updates.map((u) => u.id).sort()).toEqual(['m1', 'x1'])
+    expect(out.adds.map((a) => a.memo)).toEqual(['新店'])
+    // 個別に外す
+    const one = filled.map((x, i) => (i === 1 ? { ...x, fillMemo: false } : x))
+    expect(planPaste(one, card, undefined, existing, p.newestFirst).updates.map((u) => u.id)).toEqual(['x1'])
+  })
+
+  it('カテゴリは、既存が未分類で補うカテゴリが決まっているものだけまとめて補う', () => {
+    const { existing, p, d } = setup()
+    const r = res(d, existing, p.newestFirst)
+    const filled = bulkFill(d, r, 'category', true)
+    // 1件目: 既存は未分類・推定は食費 → 補える。2件目: 既存が外食 → 補えない
+    expect(filled.map((x) => x.fillCategory)).toEqual([true, false, false])
+    const out = planPaste(filled, card, undefined, existing, p.newestFirst)
+    expect(out.updates).toEqual([{ id: 'x1', patch: { category: '食費', importKey: expect.any(String) } }])
+    // 解除
+    const cleared = bulkFill(filled, r, 'category', false)
+    expect(cleared.map((x) => x.fillCategory)).toEqual([false, false, false])
   })
 })
 

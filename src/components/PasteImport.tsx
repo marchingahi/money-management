@@ -3,8 +3,13 @@ import { useDemo } from '../demoMode'
 import { formatMD } from '../lib/dates'
 import { guessMethod, UNCATEGORIZED } from '../lib/excelImport'
 import {
+  bulkFill,
+  bulkInclude,
   buildDrafts,
+  canFillCategory,
+  canFillMemo,
   draftAmount,
+  effectiveCategory,
   looksLikeRefund,
   parseStatement,
   planPaste,
@@ -90,6 +95,13 @@ export function PasteImport({ data }: Props) {
   )
 
   const patch = (id: number, changes: Partial<PasteDraft>) => setDrafts((ds) => ds.map((d) => (d.id === id ? { ...d, ...changes } : d)))
+
+  // 一括操作（この後も、明細ごとに変えられる）
+  const resolutions = plan?.resolutions ?? []
+  const newCount = resolutions.filter((r) => r.status === 'new').length
+  const memoFillable = drafts.filter((_, i) => resolutions[i]?.status === 'maybe' && resolutions[i].match && canFillMemo(resolutions[i].match!)).length
+  const categoryFillable = drafts.filter((d, i) => resolutions[i]?.status === 'maybe' && resolutions[i].match && canFillCategory(resolutions[i].match!, d)).length
+  const maybeCount = resolutions.filter((r) => r.status === 'maybe').length
 
   const actionCount = plan ? plan.adds.length + plan.updates.length : 0
 
@@ -229,6 +241,41 @@ export function PasteImport({ data }: Props) {
             </div>
           )}
 
+          {(newCount > 0 || maybeCount > 0) && (
+            <div className="paste-bulk" role="group" aria-label="一括操作">
+              <span className="field-label">まとめて操作（あとから明細ごとに変えられます）</span>
+              {newCount > 0 && (
+                <div className="btn-row">
+                  <button className="btn" onClick={() => setDrafts((ds) => bulkInclude(ds, resolutions, true))}>
+                    新規をすべて取り込む
+                  </button>
+                  <button className="btn" onClick={() => setDrafts((ds) => bulkInclude(ds, resolutions, false))}>
+                    新規をすべて外す
+                  </button>
+                </div>
+              )}
+              {maybeCount > 0 && (
+                <>
+                  <div className="btn-row">
+                    <button className="btn" disabled={memoFillable === 0} onClick={() => setDrafts((ds) => bulkFill(ds, resolutions, 'memo', true))}>
+                      メモをまとめて補う（{memoFillable}件）
+                    </button>
+                    <button className="btn" disabled={categoryFillable === 0} onClick={() => setDrafts((ds) => bulkFill(ds, resolutions, 'category', true))}>
+                      カテゴリをまとめて補う（{categoryFillable}件）
+                    </button>
+                    <button
+                      className="btn"
+                      onClick={() => setDrafts((ds) => bulkFill(bulkFill(ds, resolutions, 'memo', false), resolutions, 'category', false))}
+                    >
+                      補完をすべて解除
+                    </button>
+                  </div>
+                  <p className="muted small">補完は、既存のメモが空のもの・既存のカテゴリが未分類で補うカテゴリが決まっているものだけです。補完を選んだ明細は、新規としては取り込みません。</p>
+                </>
+              )}
+            </div>
+          )}
+
           <ul className="paste-list">
             {drafts.map((d, i) => {
               const r = plan.resolutions[i]
@@ -246,7 +293,8 @@ export function PasteImport({ data }: Props) {
                           type="checkbox"
                           checked={r.willAdd}
                           disabled={locked}
-                          onChange={(e) => patch(d.id, { include: e.target.checked })}
+                          // 新規として取り込むなら、既存の明細は変更しない（補完は外す）
+                          onChange={(e) => patch(d.id, { include: e.target.checked, ...(e.target.checked && r.status === 'maybe' && { fillMemo: false, fillCategory: false }) })}
                           aria-label={`${d.store}を取り込む`}
                         />
                         <span>{r.status === 'maybe' ? 'それでも新規として取り込む' : '取り込む'}</span>
@@ -320,18 +368,33 @@ export function PasteImport({ data }: Props) {
                       <p>
                         既存の明細: {formatMD(r.match.date)} {yen(r.match.amount)}／メモ「{r.match.memo || 'なし'}」／カテゴリ「{r.match.category}」
                       </p>
-                      {r.match.memo.trim() === '' && (
+                      {canFillMemo(r.match) && (
                         <label className="settle-item">
-                          <input type="checkbox" checked={d.fillMemo} onChange={(e) => patch(d.id, { fillMemo: e.target.checked })} />
+                          <input
+                            type="checkbox"
+                            checked={d.fillMemo}
+                            onChange={(e) => patch(d.id, { fillMemo: e.target.checked, ...(e.target.checked && { include: false }) })}
+                          />
                           <span>既存のメモを店名「{d.store}」で補う</span>
                         </label>
                       )}
                       {r.match.category === UNCATEGORIZED && (
-                        <label className="settle-item">
-                          <input type="checkbox" checked={d.fillCategory} onChange={(e) => patch(d.id, { fillCategory: e.target.checked })} />
-                          <span>既存のカテゴリ（未分類）を「{d.fixed ? '固定費' : d.category}」で補う</span>
-                        </label>
+                        <>
+                          <label className="settle-item">
+                            <input
+                              type="checkbox"
+                              checked={d.fillCategory && canFillCategory(r.match, d)}
+                              disabled={!canFillCategory(r.match, d)}
+                              onChange={(e) => patch(d.id, { fillCategory: e.target.checked, ...(e.target.checked && { include: false }) })}
+                            />
+                            <span>既存のカテゴリ（未分類）を「{effectiveCategory(d)}」で補う</span>
+                          </label>
+                          {!canFillCategory(r.match, d) && (
+                            <p className="muted small">補うカテゴリが「未分類」のため選べません。上のカテゴリか固定費を選ぶと補えます。</p>
+                          )}
+                        </>
                       )}
+                      {(d.fillMemo || d.fillCategory) && <p className="muted small">補完を選んだため、新規としては取り込みません。</p>}
                       {r.match.memo.trim() !== '' && r.match.category !== UNCATEGORIZED && (
                         <p className="muted small">メモもカテゴリも入っているため、既存の明細は変更しません。</p>
                       )}

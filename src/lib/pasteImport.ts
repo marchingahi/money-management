@@ -131,6 +131,16 @@ export interface PasteDraft {
 
 export const draftAmount = (d: PasteDraft) => parseAmountText(d.amountText)
 
+/** 確認画面で選んだ（または推定した）カテゴリ。固定費なら固定費 */
+export const effectiveCategory = (d: Pick<PasteDraft, 'fixed' | 'category'>) => (d.fixed ? FIXED_CATEGORY : d.category)
+
+/** 既存の明細のメモが空なら、店名で補える */
+export const canFillMemo = (existing: Pick<Transaction, 'memo'>) => storeKey(existing.memo) === ''
+
+/** 既存の明細のカテゴリが未分類で、補うカテゴリが未分類以外のときだけ、カテゴリを補える */
+export const canFillCategory = (existing: Pick<Transaction, 'category'>, d: Pick<PasteDraft, 'fixed' | 'category'>) =>
+  existing.category === UNCATEGORIZED && effectiveCategory(d) !== UNCATEGORIZED
+
 /** 解析した明細から、確認画面の初期状態を作る。カテゴリ・固定費は過去の支出から推定する */
 export function buildDrafts(rows: PasteRow[], existing: Transaction[], fixedIgnored: readonly string[] = []): PasteDraft[] {
   const drafts: PasteDraft[] = rows.map((r, i) => {
@@ -181,6 +191,24 @@ export interface DraftResolution {
   willAdd: boolean
   /** 既存の明細に補う内容 */
   patch?: Partial<Transaction>
+}
+
+/** 新規として取り込める明細（新規）を、まとめて取り込む／外す。個別の設定は、この後も変えられる */
+export function bulkInclude(drafts: PasteDraft[], resolutions: DraftResolution[], include: boolean): PasteDraft[] {
+  return drafts.map((d, i) => (resolutions[i]?.status === 'new' ? { ...d, include } : d))
+}
+
+/**
+ * 「登録済みの可能性」のうち補えるものに、メモ／カテゴリの補完をまとめて設定する（on=false で解除）。
+ * 補完を選んだ明細は新規として取り込まない。
+ */
+export function bulkFill(drafts: PasteDraft[], resolutions: DraftResolution[], field: 'memo' | 'category', on: boolean): PasteDraft[] {
+  return drafts.map((d, i) => {
+    const r = resolutions[i]
+    if (r?.status !== 'maybe' || !r.match) return d
+    if (field === 'memo') return canFillMemo(r.match) ? { ...d, fillMemo: on, ...(on && { include: false }) } : d
+    return canFillCategory(r.match, d) ? { ...d, fillCategory: on, ...(on && { include: false }) } : d
+  })
 }
 
 export const PASTE_KEY_PREFIX = 'paste|'
@@ -235,11 +263,13 @@ export function resolveDrafts(
     if (candidate) {
       claimed.add(candidate.id)
       const patch: Partial<Transaction> = {}
-      if (d.fillMemo && storeKey(candidate.memo) === '') patch.memo = normalize(d.store)
-      if (d.fillCategory && candidate.category === UNCATEGORIZED) patch.category = d.fixed ? FIXED_CATEGORY : d.category
+      if (d.fillMemo && canFillMemo(candidate)) patch.memo = normalize(d.store)
+      if (d.fillCategory && canFillCategory(candidate, d)) patch.category = effectiveCategory(d)
+      const fills = Object.keys(patch).length > 0
       // 取り込みキーが無い既存の明細には付けておく（次に貼り付けたときに重複と分かる。Excel のキーがある明細は残す）
-      if (Object.keys(patch).length && !candidate.importKey) patch.importKey = importKey
-      out[i] = { status: 'maybe', importKey, match: candidate, willAdd: d.include === true, ...(Object.keys(patch).length && { patch }) }
+      if (fills && !candidate.importKey) patch.importKey = importKey
+      // 既存への補完と新規取り込みは、同時には実行しない（補完が有効なら補完だけ。新規として取り込むなら既存は変更しない）
+      out[i] = { status: 'maybe', importKey, match: candidate, willAdd: !fills && d.include === true, ...(fills && { patch }) }
       continue
     }
     out[i] = { status: 'new', importKey, willAdd: d.include !== false }

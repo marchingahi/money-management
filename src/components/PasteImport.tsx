@@ -144,6 +144,8 @@ export function PasteImport({ data }: Props) {
   const memoFillable = drafts.filter((_, i) => resolutions[i]?.status === 'maybe' && resolutions[i].match && canFillMemo(resolutions[i].match!)).length
   const categoryFillable = drafts.filter((d, i) => resolutions[i]?.status === 'maybe' && resolutions[i].match && canFillCategory(resolutions[i].match!, d)).length
   const paymentMonthFillable = drafts.filter((d, i) => resolutions[i]?.status === 'maybe' && resolutions[i].match && canFillPaymentMonth(resolutions[i].match!, d, method)).length
+  // 貼り付け前の初期値から、明細ごとに変えたもの
+  const changedMonths = isCredit ? drafts.filter((d) => d.paymentMonth !== (paymentMonth || undefined)).length : 0
   const maybeCount = resolutions.filter((r) => r.status === 'maybe').length
 
   const actionCount = plan ? plan.adds.length + plan.updates.length : 0
@@ -200,11 +202,11 @@ export function PasteImport({ data }: Props) {
             </select>
           </label>
           <label className="field">
-            <span className="field-label">支払月（任意）</span>
+            <span className="field-label">支払月の初期値（任意）</span>
             <input type="month" value={paymentMonth} disabled={!isCredit} onChange={(e) => setPaymentMonth(e.target.value)} />
             <span className="muted small">
               {isCredit
-                ? '未指定なら、支払い方法の締め日・引落日から計算します。指定すると、取り込む全ての明細の引落月にします。'
+                ? '未指定なら、支払い方法の締め日・引落日から計算します。指定すると全明細の初期値にし、確認画面で明細ごとに変更できます。'
                 : 'クレジット以外の支払い方法では、支払月は使いません。'}
             </span>
           </label>
@@ -228,9 +230,16 @@ export function PasteImport({ data }: Props) {
       {parsed && plan && method && (
         <>
           <p className="import-summary">
-            {parsed.rows.length}件を読み取りました（{method.name}
-            {paymentMonth && isCredit ? `・${monthLabel(paymentMonth)}払い` : ''}）
+            {parsed.rows.length}件を読み取りました（{method.name}）
           </p>
+          {isCredit && (
+            <p className="muted small">
+              {paymentMonth
+                ? `支払月の初期値: ${monthLabel(paymentMonth)}払い（明細ごとに変更できます）`
+                : '支払月の初期値: 未指定（締め日・引落日から計算。明細ごとに指定できます）'}
+              {changedMonths > 0 && `。${changedMonths}件は個別に変更済みです`}
+            </p>
+          )}
 
           <dl className="breakdown import-plan">
             <div>

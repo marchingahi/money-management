@@ -568,6 +568,8 @@ export interface AccountCarry {
 }
 
 export interface CycleCarry {
+  /** この繰越のサイクル */
+  cycle: Cycle
   accounts: AccountCarry[]
   opening: number
   closing: number
@@ -605,6 +607,7 @@ export function carryFromEvents(cycles: CycleEventsOf[], accounts: Account[]): C
       return { account, fromInput: inCycle(account.balanceDate!, cycle), opening, closing: balance, shortage, shortages }
     })
     return {
+      cycle,
       accounts: carries,
       opening: carries.reduce((s, c) => s + c.opening, 0),
       closing: carries.reduce((s, c) => s + c.closing, 0),

@@ -7,6 +7,7 @@ import { buildAnnualPlan } from '../annualPlan'
 import { billingOf, defaultPaymentMonth } from '../billing'
 import { debitAmount, isSettled, outflowKey } from '../budget'
 import { outflowKeyOf } from '../resolveDates'
+import { buildCore } from '../core'
 import { assemble, eventsOf, snapshot } from './harness'
 import { ALL_SCENARIOS, TODAY, s1, s2, s5, s7 } from './scenarios'
 import type { AppData } from '../../useData'
@@ -101,19 +102,21 @@ describe('I5 引落月: 名目の支払月（○月払い）と実際の引落�
   })
 })
 
-describe('I6 要振替: 「振替で補う」の初期値を入れると不足が解消し、出す口座が新たに不足しない', () => {
+describe('I6 要振替: 「振替で補う」の初期値（本体の transferNeeds）を入れると不足が解消し、出す口座が新たに不足しない', () => {
   it('S2', () => {
     const data = s2()
-    const sug = snapshot(data, TODAY).transferSuggestions
-    expect(sug).toHaveLength(1)
-    const applied: AppData = { ...data, transfers: [{ id: 'cover', date: sug[0].date, amount: sug[0].amount, fromAccountId: sug[0].from!, toAccountId: sug[0].to, memo: '' }] }
+    const needs = buildCore(data, TODAY).needs
+    expect(needs).toHaveLength(1)
+    const n = needs[0]
+    const applied: AppData = { ...data, transfers: [{ id: 'cover', date: n.suggestedDate, amount: n.amount, fromAccountId: n.fromAccountId!, toAccountId: n.toAccountId, memo: '' }] }
     const after = snapshot(applied, TODAY)
     expect(after.shortages).toEqual([])
     expect(after.carry.every((c) => c.kind === null)).toBe(true)
+    expect(buildCore(applied, TODAY).needs).toEqual([])
   })
   it('不足がなければ初期値もない（S1・S5）', () => {
-    expect(snapshot(s1(), TODAY).transferSuggestions).toEqual([])
-    expect(snapshot(s5(), TODAY).transferSuggestions).toEqual([])
+    expect(buildCore(s1(), TODAY).needs).toEqual([])
+    expect(buildCore(s5(), TODAY).needs).toEqual([])
   })
 })
 

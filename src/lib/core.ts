@@ -28,6 +28,7 @@ import {
   type Outflow,
 } from './budget'
 import { cycleOf, cycleRule, shiftCycle, type Cycle, type CycleRule } from './dates'
+import { transferNeeds, type TransferNeed } from './transferNeeds'
 import type {
   Account,
   Adjustment,
@@ -88,6 +89,8 @@ export interface Core {
   stream: CycleEventsOf[]
   /** 口座別の繰越（cycles の分。口座残高が未入力なら null）。要振替の判定の入力 */
   carries: CycleCarry[] | null
+  /** 要振替（どの口座へ・いつまでに・いくら、振替元の候補）。口座別繰越から求める。「振替で補う」の初期値もここから取る */
+  needs: TransferNeed[]
   /** 同じ収支から、別の口座一覧でイベントの流れを作り直す（残高入力画面で、新しい口座を仮に加えるとき） */
   streamFor: (accounts: Account[]) => CycleEventsOf[]
 }
@@ -123,7 +126,9 @@ export function buildCore(input: CoreInput, today: YMD, opts: CoreOptions = {}):
   // 引落予定: クレジットの請求と、口座から引き落とされる現金払い・固定費（口座を使わない現金は除く）
   const billings = flows.filter((o) => o.paymentDate >= today && (o.method.kind === 'credit' || accountOfOutflow(o, accounts) != null))
 
-  return { today, rule, cycle, incomeCycle, cycles, lead, summary, flows, billings, cashflows, stream, carries, streamFor }
+  const needs = transferNeeds(carries, today)
+
+  return { today, rule, cycle, incomeCycle, cycles, lead, summary, flows, billings, cashflows, stream, carries, needs, streamFor }
 }
 
 /** イベントの流れを 1 本につないだもの（サイクルをまたいで、日付順） */

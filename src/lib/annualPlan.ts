@@ -384,5 +384,4 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
 }
 
 /** その年の年が始まる給料サイクルの、今日から見た位置（今日を含む行の番号。年外なら -1） */
-export const currentRowIndex = (plan: AnnualPlan) => plan.rows.findIndex((r) => r.kind === 'current')
 

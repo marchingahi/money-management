@@ -262,7 +262,6 @@ export const billKey = (o: Outflow) => billKeyOf(o.method.id, o.nominalMonth, o.
 
 /** 事前支払いの `billKey` が、この出金のものか（新しいキーと、以前の形式のキーのどちらでも） */
 export const billKeyMatchesOutflow = (key: string, o: Outflow) => billKeyMatches(key, o.method.id, o.nominalMonth, o.paymentDate, o.accountId)
-export type UpcomingBilling = Outflow
 
 /**
  * すべての支出を出金日ごとにまとめる。
@@ -342,19 +341,6 @@ export function outflows(
 
   return [...groups.values()].sort(
     (a, b) => a.paymentDate.localeCompare(b.paymentDate) || a.method.order - b.method.order,
-  )
-}
-
-/** 今日以降に引き落とされるクレジットカードの請求 */
-export function upcomingBillings(
-  today: YMD,
-  methods: PaymentMethod[],
-  txs: Transaction[],
-  fixedCosts: FixedCost[],
-  cyclesForEstimates: Cycle[],
-): UpcomingBilling[] {
-  return outflows(today, methods, txs, fixedCosts, cyclesForEstimates).filter(
-    (o) => o.method.kind === 'credit' && o.paymentDate >= today,
   )
 }
 

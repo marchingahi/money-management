@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { buildAnnualPlan } from '../annualPlan'
-import { billingOf, defaultPaymentMonth } from '../billing'
+import { billingOf, defaultPaymentMonth } from '../testSupport'
 import { debitAmount, isSettled, outflowKey } from '../budget'
 import { outflowKeyOf } from '../resolveDates'
 import { buildCore } from '../core'

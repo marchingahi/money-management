@@ -180,6 +180,9 @@ input, select { width: 100%; min-height: 44px; padding: 9px 10px; border: 1px so
 .bulk-delete { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
 .bulk-delete h3 { font-size: 15px; margin-bottom: 4px; }
 .bulk-delete .btn { margin-top: 12px; }
+.advanced { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.advanced > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 600; font-size: 14px; color: var(--muted); }
+.advanced[open] > summary { margin-bottom: 4px; }
 .moved-note { margin-top: 14px; line-height: 1.8; }
 .hist-actions { display: flex; gap: 14px; flex: none; align-items: center; }
 .balance-history .list li { gap: 10px; }

@@ -4,6 +4,7 @@
 > **決定事項は [`decisions.md`](./decisions.md)**、**段階0の結果は [`stage0-report.md`](./stage0-report.md)** を参照してください。
 > 本文中の §11（決めてほしい点）は、decisions.md で回答済みです。
 > 文中の S1〜S10 / I1〜I8 は `src/lib/golden/` のテストとして実装済み（段階0）。
+> **この文書は調査時点（段階0の前）の記録です。段階0〜7を実施済みで、現在の構成は [../architecture.md](../architecture.md)、実施結果は [README.md](README.md) の各段階の報告を参照してください。**（例: §1.4 の画面構成・§2 の数字の出どころ・§8 の段階はすべて実施済みで、現状と異なります）
 
 
 調査対象: `marchingahi/money-management` の main（`976819f`）。調査時点ではコードを変更せず、使い捨てのスクリプトで数字を実測しました（実測値は段階0で `src/lib/golden/` にテストとして固定済み）。

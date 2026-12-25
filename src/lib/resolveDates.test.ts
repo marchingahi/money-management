@@ -1,6 +1,5 @@
 import { addDays } from 'date-fns'
 import { describe, expect, it } from 'vitest'
-import { billingOf, defaultPaymentMonth } from './billing'
 import { debitAmount, outflowKey, outflows } from './budget'
 import { rivoSchedule } from './annualPlan'
 import { cycleOf, dayInMonth, fromYMD, nextBusinessDay, toYMD } from './dates'
@@ -32,12 +31,6 @@ describe('名目の○月払いと、実際の引落日を分ける', () => {
 
   it('クレジット以外は ○月払いを持たず、引落日は利用日', () => {
     expect(resolveDates('2026-11-29', cash)).toMatchObject({ nominalMonth: null, nominalSource: null, paymentDate: '2026-11-29', shifted: false })
-  })
-
-  it('従来の入口（billingOf / defaultPaymentMonth）は、同じ結果を返す', () => {
-    expect(defaultPaymentMonth('2026-11-30', monthEnd)).toBe('2026-12')
-    expect(nominalPaymentMonth('2026-11-30', monthEnd)).toBe('2026-12')
-    expect(billingOf('2026-11-30', monthEnd)).toEqual({ closingDate: '2026-11-30', paymentDate: '2027-01-04' })
   })
 })
 
@@ -244,7 +237,8 @@ describe('事前支払い（請求のキーは実際の引落日）', () => {
 })
 
 describe('従来の計算と同じ結果（既存の計算を変えていない）', () => {
-  /** 段階1より前の billingOf / defaultPaymentMonth の計算（比較用に再掲） */
+  const pick = (r: ReturnType<typeof resolveDates>) => ({ closingDate: r.closingDate, paymentDate: r.paymentDate })
+  /** 段階1より前の締め日・引落日・○月払いの計算（比較用に再掲） */
   const legacy = (date: string, m: PaymentMethod, paymentMonth?: string) => {
     if (m.kind !== 'credit') return { closingDate: date, paymentDate: date, month: null }
     let closing: Date
@@ -270,12 +264,12 @@ describe('従来の計算と同じ結果（既存の計算を変えていない�
       const date = toYMD(d)
       for (const m of methods) {
         const old = legacy(date, m)
-        expect(billingOf(date, m)).toEqual({ closingDate: old.closingDate, paymentDate: old.paymentDate })
-        expect(defaultPaymentMonth(date, m)).toBe(old.month)
+        expect(pick(resolveDates(date, m))).toEqual({ closingDate: old.closingDate, paymentDate: old.paymentDate })
+        expect(nominalPaymentMonth(date, m)).toBe(old.month)
         if (m.kind === 'credit') {
           const pm = '2027-06'
           const o = legacy(date, m, pm)
-          expect(billingOf(date, m, pm)).toEqual({ closingDate: o.closingDate, paymentDate: o.paymentDate })
+          expect(pick(resolveDates(date, m, { paymentMonth: pm }))).toEqual({ closingDate: o.closingDate, paymentDate: o.paymentDate })
         }
         checked++
       }

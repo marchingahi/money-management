@@ -284,7 +284,7 @@ export interface Settings {
   cycleStartBusinessDay?: boolean
   /** 賞与を、入金日のサイクルの予算（あと使える額）にも含める。未設定は含めない（口座残高と給料ごとの残りだけに反映） */
   bonusInBudget?: boolean
-  /** ホームの「給料ごとの残り」で最初に開く給料。未設定は今回の給料 */
+  /** 「支払い」タブの「給料ごとの残り」で最初に開く給料。未設定は今回の給料（設定の「予算の見方」にある詳細設定） */
   cashflowInitial?: 'current' | 'next'
   /** 先取り貯金額 */
   savings: number

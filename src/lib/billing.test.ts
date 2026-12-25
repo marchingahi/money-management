@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { billingOf } from './billing'
-import { budgetIncomeCycle, cashflowFor, expectedTakeHome, NO_ACCOUNT, outflows, projectAccounts, summarize, upcomingBillings } from './budget'
+import { budgetIncomeCycle, cashflowFor, expectedTakeHome, NO_ACCOUNT, outflows, projectAccounts, summarize } from './budget'
+import { billingOf } from './testSupport'
 import { cycleOf, dayWithinCycle, shiftCycle } from './dates'
 import type { Account, Member, PaymentMethod } from './types'
 
@@ -297,10 +297,10 @@ describe('summarize', () => {
     expect(projectAccounts([cf], [{ id: 'A', name: 'x', order: 1 }], settings)).toBeNull()
   })
 
-  it('upcomingBillings はカード×引落日で合算し、未入力の固定費を見込みで含める', () => {
+  it('今日以降のカード請求は、カード×引落日で合算し、未入力の固定費を見込みで含める', () => {
     const methods = [olive, { ...card(99, '口座振替', 1, 1), kind: 'debit' as const }]
     const onlyVariable = txs.filter((t) => t.fixedCostId == null)
-    const list = upcomingBillings('2026-09-25', methods, onlyVariable, fixedCosts, [cycle])
+    const list = outflows('2026-09-25', methods, onlyVariable, fixedCosts, [cycle]).filter((o) => o.method.kind === 'credit' && o.paymentDate >= '2026-09-25')
     expect(list).toEqual([
       expect.objectContaining({ paymentDate: '2026-10-26', amount: 8000 + 5000, confirmed: false, includesEstimate: false }),
       expect.objectContaining({ paymentDate: '2026-11-26', amount: 10000, includesEstimate: true }),

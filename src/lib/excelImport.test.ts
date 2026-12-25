@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { billingOf } from './billing'
+import { billingOf } from './testSupport'
 import { summarize } from './budget'
 import { cycleOf } from './dates'
 import { withAccountMethods } from './accountMethods'

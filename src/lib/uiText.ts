@@ -1,11 +1,11 @@
 import type { SyncStatus } from '../sync/status'
 
-/** 履歴の「この期間の支出N件をすべて削除」ボタンの文言 */
+/** 設定のデータ管理の「この期間の支出N件をすべて削除」ボタンの文言 */
 export function bulkDeleteLabel(count: number, methodName?: string): string {
   return `${methodName ? `${methodName}の` : ''}この期間の支出${count}件をすべて削除`
 }
 
-/** 設定の「データ」欄の説明。同期にログインしているかどうかで実態に合わせる */
+/** 設定の「データ管理」欄の説明。同期にログインしているかどうかで実態に合わせる */
 export function dataNote(status: Pick<SyncStatus, 'state' | 'email'>): string {
   const loggedIn =
     status.state === 'syncing' || status.state === 'synced' || status.state === 'offline' || status.state === 'error'

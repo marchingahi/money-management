@@ -11,7 +11,7 @@ import { FIXED_CATEGORY, type PaymentMethod, type Transaction, type YMD } from '
  *   200円
  *
  * 三井住友カード（Olive）の Web 明細（タブ区切りの表）と、JCB カード W の明細（日付・店名・支払区分・金額の 4 行 1 組）も、
- * 同じ貼り付け欄で自動判定して読み取る。
+ * イオンカードの明細（店名・利用日・金額・支払回数・利用者の 5 行 1 組）も、同じ貼り付け欄で自動判定して読み取る。
  *
  * 貼り付けたテキストそのものは保存しない。ここでは解析と、取り込み内容の組み立てだけを行う。
  */
@@ -29,16 +29,16 @@ export interface PasteRow {
   amount: number
   /** 明細にある引落月（'yyyy-MM'。三井住友カードの「支払予定月」）。あれば貼り付け前の指定より優先する */
   paymentMonth?: string
-  /** 三井住友カードの「カード」列（ご本人・ご家族など） */
+  /** 三井住友カードの「カード」列、イオンカードの利用者（本人・家族など） */
   card?: string
-  /** 三井住友カードの「支払区分」列（1回払い・分割・リボなど） */
+  /** 支払区分（三井住友・JCB: 1回払い・分割・リボなど / イオン: 支払回数の「1回」など） */
   payType?: string
 }
 
-export type PasteFormat = 'paypay' | 'smbc' | 'jcb'
+export type PasteFormat = 'paypay' | 'smbc' | 'jcb' | 'aeon'
 
 export interface PasteParse {
-  /** 自動判定した形式（PayPay カード: 3 行 1 組 / 三井住友カード: タブ区切りの表 / JCB: 4 行 1 組） */
+  /** 自動判定した形式（PayPay カード: 3 行 1 組 / 三井住友カード: タブ区切りの表 / JCB・JAL: 4 行 1 組 / イオンカード: 5 行 1 組） */
   format: PasteFormat
   rows: PasteRow[]
   /** 解析できなかった行（捨てずに画面へ出す） */
@@ -119,14 +119,27 @@ const SMBC_MONTH = /^(\d{2})\/(\d{2})$/
 const JCB_DATE = /^(\d{4})\/(\d{1,2})\/(\d{1,2})(?:\((.*)\))?$/
 const JCB_HEADER_WORDS = new Set(['ご利用日', 'ご利用先など', '支払区分', 'ご利用金額'])
 
+/** イオンカードの支払回数の行（1回・3回・一括・リボなど） */
+const AEON_COUNT = /^(\d+回(払い)?|一括(払い)?|リボ(払い)?|分割(払い)?|ボーナス(払い)?)$/
+
+/** 日付の行・金額の行・支払回数の行がこの順に並ぶ所があれば、イオンカード形式（店名・利用日・金額・支払回数・利用者の 5 行 1 組） */
+function looksLikeAeon(text: string): boolean {
+  const lines = text
+    .split(/\r\n|\r|\n/)
+    .map((l) => normalize(l))
+    .filter((l) => l !== '')
+  return lines.some((l, i) => i + 2 < lines.length && parseDate(l) != null && parseAmountLine(lines[i + 1]) != null && AEON_COUNT.test(squash(lines[i + 2])))
+}
+
 /**
  * 形式の自動判定。先頭が yy/mm/dd でタブ区切りの行があれば三井住友カード、
- * yyyy/mm/dd だけの行があれば JCB、どちらも無ければ PayPay カード（3 行 1 組）とみなす。
+ * yyyy/mm/dd だけの行があれば JCB／JAL、金額の次の行が支払回数（1回など）ならイオンカード、どれも無ければ PayPay カード（3 行 1 組）とみなす。
  */
 export function detectFormat(text: string): PasteFormat {
   const lines = text.split(/\r\n|\r|\n/).map((l) => l.normalize('NFKC'))
   if (lines.some((l) => /^\s*\d{2}\/\d{2}\/\d{2}\t/.test(l))) return 'smbc'
   if (lines.some((l) => JCB_DATE.test(squash(l)))) return 'jcb'
+  if (looksLikeAeon(text)) return 'aeon'
   return 'paypay'
 }
 
@@ -224,8 +237,57 @@ function parseJcb(text: string): PasteParse {
   return { format: 'jcb', rows, unparsed, newestFirst }
 }
 
+function parseAeon(text: string): PasteParse {
+  const tokens = text
+    .split(/\r\n|\r|\n/)
+    .map((raw, i) => ({ line: i + 1, text: normalize(raw), raw: raw.trim() }))
+    .filter((t) => t.text !== '')
+  const rows: PasteRow[] = []
+  const used = new Set<number>()
+  for (let i = 1; i < tokens.length - 1; i++) {
+    const dt = parseDateLine(tokens[i].text)
+    const amount = parseAmountLine(tokens[i + 1].text)
+    const store = tokens[i - 1]
+    if (!dt || amount == null || used.has(i - 1) || used.has(i)) continue
+    if (parseDate(store.text) || parseAmountLine(store.text) != null || AEON_COUNT.test(squash(store.text))) continue
+    // 金額の後ろの、支払回数（1回など）と利用者（本人など）の行を、この明細の一部として読む
+    let end = i + 1
+    let payType: string | undefined
+    let user: string | undefined
+    const count = tokens[i + 2]
+    if (count && AEON_COUNT.test(squash(count.text))) {
+      payType = count.raw
+      end = i + 2
+      const next = tokens[i + 3]
+      // 次の行が次の明細の店名（その次が日付）でなければ、利用者の行
+      if (next && parseDate(next.text) == null && parseAmountLine(next.text) == null && !(tokens[i + 4] && parseDateLine(tokens[i + 4].text))) {
+        user = next.raw
+        end = i + 3
+      }
+    }
+    rows.push({
+      line: store.line,
+      store: dt.note ? `${store.raw}（${dt.note}）` : store.raw,
+      baseStore: store.raw,
+      note: dt.note,
+      date: dt.date,
+      amount,
+      ...(payType != null && { payType }),
+      ...(user != null && { card: user }),
+    })
+    for (let k = i - 1; k <= end; k++) used.add(k)
+  }
+  const unparsed = tokens
+    .filter((_, i) => !used.has(i))
+    .filter((t) => !HEADING.test(squash(t.text)))
+    .map((t) => ({ line: t.line, text: t.raw }))
+  const newestFirst = rows.length < 2 || rows[0].date >= rows[rows.length - 1].date
+  return { format: 'aeon', rows, unparsed, newestFirst }
+}
+
 export function parseStatement(text: string): PasteParse {
   const format = detectFormat(text)
+  if (format === 'aeon') return parseAeon(text)
   if (format === 'jcb') return parseJcb(text)
   if (format === 'smbc') return parseSmbc(text)
   const tokens = text
@@ -311,10 +373,10 @@ export interface PasteDraft {
 }
 
 /** 支払区分が 1回払い 以外（空欄は通常の扱い） */
-export const isInstallment = (payType?: string) => !!payType && !/^1回払い$|^一括/.test(squash(payType))
+export const isInstallment = (payType?: string) => !!payType && !/^1回(払い)?$|^一括/.test(squash(payType))
 
 /** ご本人以外のカード（家族カードなど）の明細か */
-export const isOtherCard = (card?: string) => !!card && squash(card) !== 'ご本人'
+export const isOtherCard = (card?: string) => !!card && !/^ご?本人$/.test(squash(card))
 
 export const draftAmount = (d: PasteDraft) => parseAmountText(d.amountText)
 

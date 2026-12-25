@@ -41,12 +41,14 @@ const STATUS_LABEL: Record<DraftStatus, string> = {
 const EXPECTED_CARD: Partial<Record<PasteFormat, { label: string; test: RegExp }>> = {
   smbc: { label: '三井住友カード（Olive）', test: /olive|オリーブ|三井住友|smbc|visa|ビザ/i },
   // JCBカードW と JALカードは同じ形式。どちらを選んでいても注意は出さない（PayPay・Olive など別のカードのときだけ出す）
+  aeon: { label: 'イオンカード', test: /aeon|イオン/i },
   jcb: { label: 'JCBカードW／JALカード', test: /jcb|jal|ジャル/i },
 }
 const FORMAT_LABEL: Record<PasteFormat, string> = {
   paypay: 'PayPayカード形式（店名・利用日・金額の3行1組）',
   smbc: '三井住友カード形式',
   jcb: 'JCB／JALカード形式（利用日・店名・支払区分・金額の4行1組）',
+  aeon: 'イオンカード形式（店名・利用日・金額・支払回数・利用者の5行1組）',
 }
 
 const monthLabel = (ym: string) => `${ym.slice(0, 4)}年${Number(ym.slice(5))}月`
@@ -203,7 +205,7 @@ export function PasteImport({ data }: Props) {
       {!parsed && (
         <>
           <p className="muted small">
-            カード会社の Web 会員メニューの利用明細をコピーして、下の欄に貼り付けてください。「店名・利用日（2026年12月22日）・金額（200円）」の3行1組で読み取り、貼り付けると自動で確認画面に進みます（PayPayカード・三井住友カード・JCB／JALカードの明細形式は自動で判定します）。貼り付けた文章そのものは保存しません。
+            カード会社の Web 会員メニューの利用明細をコピーして、下の欄に貼り付けてください。「店名・利用日（2026年12月22日）・金額（200円）」の3行1組で読み取り、貼り付けると自動で確認画面に進みます（PayPayカード・三井住友カード・JCB／JALカード・イオンカードの明細形式は自動で判定します）。貼り付けた文章そのものは保存しません。
           </p>
           {methods.length === 0 && <p className="error">支払い方法がありません。設定で追加してください。</p>}
           <label className="field">
@@ -401,7 +403,7 @@ export function PasteImport({ data }: Props) {
                         {STATUS_LABEL[r.status]}
                       </span>
                       {refund && <span className="badge neg-badge">返金・マイナス</span>}
-                      {isOtherCard(d.card) && <span className="badge est">カード: {d.card}</span>}
+                      {isOtherCard(d.card) && <span className="badge est">{parsed.format === 'aeon' ? '利用者' : 'カード'}: {d.card}</span>}
                       {isInstallment(d.payType) && <span className="badge est">{d.payType}</span>}
                     </span>
                   </div>

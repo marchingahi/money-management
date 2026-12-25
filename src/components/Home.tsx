@@ -8,6 +8,7 @@ import { CardTimingCard } from './CardTimingCard'
 import { Collapsible } from './Collapsible'
 import { useOpen } from './useOpen'
 import { CashflowCard } from './CashflowCard'
+import { HomeKeyNumbers } from './HomeKeyNumbers'
 import { OutlookCard } from './OutlookCard'
 import { PlannedCard } from './PlannedCard'
 import { IncomeForm } from './IncomeForm'
@@ -39,6 +40,7 @@ export function Home({ data, onEntry }: Props) {
 
   return (
     <div className="home">
+      <HomeKeyNumbers data={data} core={core} />
       <section className="card hero">
         <p className="muted">
           {formatMD(cycle.start)} 〜 {formatMD(cycle.end)} のサイクル
@@ -48,7 +50,7 @@ export function Home({ data, onEntry }: Props) {
         ) : (
           <>
             <p className="hero-label">
-              <span className="nowrap">今サイクルの予算（使った日で計算）</span> <span className="nowrap">あと使える額</span>
+              <span className="nowrap">今サイクルの予算（使った日で計算）</span> <span className="nowrap">予算の残り</span>
             </p>
             <p className={`hero-amount ${s.remaining < 0 ? 'neg' : ''}`}>{yen(s.remaining)}</p>
             {s.perDay != null && (
@@ -135,7 +137,7 @@ export function Home({ data, onEntry }: Props) {
                     </div>
                   ))}
                   <div className="total">
-                    <dt>実質あと使える額</dt>
+                    <dt>実質の予算の残り</dt>
                     <dd className={s.realRemaining < 0 ? 'neg' : ''}>{yen(s.realRemaining)}</dd>
                   </div>
                 </>

@@ -171,12 +171,25 @@ input, select { width: 100%; min-height: 44px; padding: 9px 10px; border: 1px so
 .sheet-actions { position: sticky; bottom: 0; z-index: 2; display: flex; gap: 8px; margin: 16px -16px 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--border); }
 .sheet > :last-child:not(.sheet-actions) { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
 
+/* ホームの最初の3数字 */
+.key-numbers { display: flex; flex-direction: column; gap: 16px; }
+.key-block + .key-block { padding-top: 14px; border-top: 1px solid var(--border); }
+.key-block h2 { margin-bottom: 4px; }
+.key-amount { font-size: 36px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1.25; }
+.key-amount.neg { color: var(--neg); }
+.key-amount-sm { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.key-fresh { margin-top: 6px; }
+.key-warn { margin-top: 8px; line-height: 1.6; }
+.key-ok { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--ok-soft); color: var(--ok-text); font-size: 14px; }
+.key-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 8px 0; }
+.key-list { margin-top: 6px; }
+
 /* PC: ホームを2カラムに */
 @media (min-width: 960px) {
   .app { max-width: 1040px; }
   .fab { right: max(24px, calc(50vw - 500px)); }
   .home { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
-  .home .hero { grid-column: 1 / -1; }
+  .home .hero, .home .key-numbers { grid-column: 1 / -1; }
   .sheet-backdrop { align-items: center; }
   .sheet { border-radius: 18px; }
   .sheet::before { display: none; }

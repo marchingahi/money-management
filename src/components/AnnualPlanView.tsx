@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { BASIS_LABEL, buildAnnualPlan, overrideKey, type CardCell, type PlanItem, type PlanRow, type RowKind } from '../lib/annualPlan'
+import { basisText, buildAnnualPlan, overrideKey, type CardCell, type PlanItem, type PlanRow, type RowKind } from '../lib/annualPlan'
 import { formatMD, todayYMD } from '../lib/dates'
 import { repo } from '../repo'
 import { useDemo } from '../demoMode'
@@ -248,7 +248,7 @@ export function AnnualPlanView({ data }: { data: AppData }) {
                                 既知 {num(c.known)}
                                 {c.remaining > 0 && `／残り ${num(c.remaining)}`}
                               </span>
-                              <span className="plan-sub">{c.basis === 'actual' ? '実績' : BASIS_LABEL[c.basis]}</span>
+                              <span className="plan-sub">{basisText(c)}</span>
                             </>
                           )}
                         </td>
@@ -447,7 +447,7 @@ function DetailSheet({ row, onClose }: { row: PlanRow; onClose: () => void }) {
                     <span className="grow">
                       <span>{c.method.name}</span>
                       <span className="muted small">
-                        既知 {num(c.known)}・予測の残り {num(c.remaining)}（{BASIS_LABEL[c.basis]}）
+                        既知 {num(c.known)}・予測の残り {num(c.remaining)}（{basisText(c)}）
                       </span>
                     </span>
                     <span className="amount">{yen(c.total)}</span>
@@ -503,11 +503,11 @@ function CellSheet({
           </div>
           <div>
             <dt>根拠</dt>
-            <dd>{cell.basis === 'actual' ? '実績（過去のサイクルは予測を足しません）' : BASIS_LABEL[cell.basis]}</dd>
+            <dd>{cell.basis === 'actual' ? '実績（過去のサイクルは予測を足しません）' : basisText(cell)}</dd>
           </div>
           {cell.basis !== 'actual' && cell.basis !== 'off' && cell.basis !== 'none' && (
             <div className="sub">
-              <dt>基準額（一時支出・固定費を除く）</dt>
+              <dt>{cell.basis === 'manual' ? '手入力した予測合計' : '基準額（一時支出・固定費を除く）'}</dt>
               <dd>{yen(cell.basisAmount)}</dd>
             </div>
           )}
@@ -521,7 +521,7 @@ function CellSheet({
               <span className="field-label">予測合計を手入力で上書き（円）</span>
               <input inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value.replace(/[^\d]/g, ''))} />
             </label>
-            <p className="muted small">既知分より少ない額を入れても、予測合計は既知分を下回りません。</p>
+            <p className="muted small">手入力した額は予測合計そのものです（一時支出を含む既知分と比べます）。既知分より少ない額を入れても、予測合計は既知分を下回りません。</p>
           </>
         )}
         <div className="sheet-actions">

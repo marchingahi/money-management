@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildAnnualPlan, rivoSchedule } from './annualPlan'
+import { basisText, buildAnnualPlan, rivoSchedule } from './annualPlan'
 import { buildDemoData } from './demo'
 import type { AppData } from '../useData'
 import type { PaymentMethod, Transaction } from './types'
@@ -230,5 +230,95 @@ describe('画面上部の集計', () => {
     expect(p.summary.payments).toBe(p.rows.reduce((s, r) => s + r.total, 0))
     expect(p.summary.closingActual).toBe(p.rows[11].balanceActual)
     expect(p.summary.closingExcl - p.summary.closingActual).toBe(5000)
+  })
+})
+
+describe('手入力した予測合計の意味（予測合計そのもの）', () => {
+  const withOverride = (value: number, txs: ReturnType<typeof tx>[]) =>
+    make({ transactions: txs, settings: { id: 'main', cycleStartDay: 25, cycleStartBusinessDay: false, savings: 10000, annualPlan: { cardOverrides: { '2026-11|c1': value } } } })
+  // 2026-11 の給料サイクルに引き落とされる既知分: 70,000円（うち一時支出 40,000円）
+  const known = [tx('2026-10-10', 40000, 'c1', { nature: 'oneoff' }), tx('2026-10-12', 30000, 'c1')]
+
+  it('一時支出を含む既知分があっても、手入力した予測合計を超えない（既知分70,000・手入力100,000 → 残り30,000・合計100,000）', () => {
+    const c = cell(row(withOverride(100000, known), '2026-11'), 'c1')
+    expect(c).toMatchObject({ basis: 'manual', known: 70000, remaining: 30000, total: 100000 })
+  })
+
+  it('手入力が既知分より少ないときは、予測合計を既知分までにする', () => {
+    expect(cell(row(withOverride(50000, known), '2026-11'), 'c1')).toMatchObject({ known: 70000, remaining: 0, total: 70000 })
+  })
+
+  it('自動予測は、従来どおり一時支出を除いた通常支出を基準にする', () => {
+    const data = make({ transactions: [tx('2025-10-10', 100000, 'c1'), ...known] })
+    expect(cell(row(data, '2026-11'), 'c1')).toMatchObject({ basis: 'lastYear', basisAmount: 100000, knownNormal: 30000, known: 70000, remaining: 70000, total: 140000 })
+  })
+})
+
+describe('直近平均は、使った回数で割る', () => {
+  // 完了サイクルは 7・8・9 月（カード2の引落が 7/27・8/27・9/27）
+  const plan = (txs: ReturnType<typeof tx>[]) => cell(row(make({ transactions: txs }), '2026-11'), 'c2')
+
+  it('1回しか使っていないカードは、その1回の額（3で割らない）', () => {
+    const c = plan([tx('2026-08-10', 9000, 'c2')])
+    expect(c).toMatchObject({ basis: 'recentAvg', basisCount: 1, basisAmount: 9000, remaining: 9000 })
+    expect(basisText(c)).toBe('直近1回の平均')
+  })
+
+  it('2回なら2で、3回なら3で割る。根拠の表示にも回数が出る', () => {
+    const two = plan([tx('2026-07-10', 6000, 'c2'), tx('2026-08-10', 9000, 'c2')])
+    expect(two).toMatchObject({ basisCount: 2, basisAmount: 7500 })
+    expect(basisText(two)).toBe('直近2回の平均')
+    const three = plan([tx('2026-06-10', 3000, 'c2'), tx('2026-07-10', 6000, 'c2'), tx('2026-08-10', 9000, 'c2')])
+    expect(three).toMatchObject({ basisCount: 3, basisAmount: 6000 })
+    expect(basisText(three)).toBe('直近3回の平均')
+  })
+
+  it('通常支出が0円でも、明細があるサイクルは平均の対象に含める（一時支出だけのサイクル）', () => {
+    const c = plan([tx('2026-07-10', 6000, 'c2'), tx('2026-08-10', 90000, 'c2', { nature: 'oneoff' })])
+    expect(c).toMatchObject({ basisCount: 2, basisAmount: 3000 })
+  })
+
+  it('明細がまったくなければ基準なし', () => {
+    expect(plan([])).toMatchObject({ basis: 'none', remaining: 0 })
+  })
+})
+
+describe('年初・今サイクルの漏れを防ぐ', () => {
+  const fixedCard = { id: 'f1', name: '通信費', amount: 80000, day: 27, methodId: 'c1' }
+
+  it('年初の給料サイクルに引き落とされる前年末分（クレジットの固定費見込み）も含める。実額があれば二重にならない', () => {
+    // 12/27 の利用 → 翌月 1/27 の引落（2027年1月の給料サイクル）。2026-12 のサイクルは、まだ先なので見込みを含める
+    const est = make({ fixedCosts: [fixedCard] })
+    const jan = buildAnnualPlan(est, 2027, TODAY).rows[0]
+    expect(jan.key).toBe('2027-01')
+    expect(jan.fixed).toBe(80000)
+    // 実額が入力済みなら、その実額だけ
+    const actual = make({ fixedCosts: [fixedCard], transactions: [tx('2026-12-27', 81000, 'c1', { category: '固定費', fixedCostId: 'f1' })] })
+    expect(buildAnnualPlan(actual, 2027, TODAY).rows[0].fixed).toBe(81000)
+    // 2027年の1月の見込み（1/27 の利用 → 2/27 の引落）は2月の行
+    expect(buildAnnualPlan(est, 2027, TODAY).rows[1].fixed).toBe(80000)
+  })
+
+  it('過去のサイクルの見込みは、年初でも足さない（今日より前の年）', () => {
+    const est = make({ fixedCosts: [fixedCard] })
+    expect(buildAnnualPlan(est, 2026, TODAY).rows[0].fixed).toBe(0)
+  })
+
+  const rivoCard = { ...c4, revolving: { monthly: 30000, balance: 70000, startMonth: '2026-11' } }
+  const NOV28 = '2026-11-28' // 今サイクル（11/25〜12/24）の引落日 11/27 を、今日が過ぎている
+
+  it('リボ払いは、今サイクルの引落日が今日より前でも、取り込み済み明細がなければ含める', () => {
+    const data = make({ methods: [cash, c1, c2, c3, rivoCard] })
+    const r = buildAnnualPlan(data, 2026, NOV28).rows.find((x) => x.key === '2026-11')!
+    expect(r.kind).toBe('current')
+    expect(r.rivo[0]).toMatchObject({ forecast: 30000, counted: 30000, imported: false })
+    expect(r.revolving).toBe(30000)
+  })
+
+  it('取り込み済みのリボ払い明細がある今サイクルは、従来どおり予測を足さない', () => {
+    const data = make({ methods: [cash, c1, c2, c3, rivoCard], transactions: [tx('2026-10-10', 30000, 'c4', { memo: 'リボ払い' })] })
+    const r = buildAnnualPlan(data, 2026, NOV28).rows.find((x) => x.key === '2026-11')!
+    expect(r.rivo[0]).toMatchObject({ actual: 30000, counted: 0, imported: true })
+    expect(r.revolving).toBe(30000)
   })
 })

@@ -23,6 +23,10 @@ export const BASIS_LABEL: Record<Basis, string> = {
   none: '基準なし',
 }
 
+/** 予測の根拠の表示。直近平均は、実際に使った回数（1〜3回）を付ける */
+export const basisText = (c: Pick<CardCell, 'basis' | 'basisCount'>) =>
+  c.basis === 'recentAvg' ? `直近${c.basisCount ?? 3}回の平均` : c.basis === 'actual' ? '実績' : BASIS_LABEL[c.basis]
+
 export interface PlanItem {
   date: YMD
   label: string
@@ -42,7 +46,9 @@ export interface CardCell {
   /** うち、一時支出を除いた分 */
   knownNormal: number
   basis: Basis
-  /** 予測の基準額（通常支出ベース）。基準がなければ 0 */
+  /** 直近平均で、平均の対象にした（明細がある）サイクルの数（1〜3） */
+  basisCount?: number
+  /** 予測の基準額。自動予測は通常支出（一時支出を除く）、手入力は予測合計そのもの。基準がなければ 0 */
   basisAmount: number
   /** 予測合計 = 既知分 + 予測の残り */
   total: number
@@ -152,8 +158,10 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
   const current = cycleOf(today, rule)
   const cyclesOfYear = Array.from({ length: 12 }, (_, m0) => ({ m0, cycle: cycleInMonth(year, m0, rule) }))
   const kindOf = (c: Cycle): RowKind => (c.end < today ? 'past' : c.start > today ? 'future' : 'current')
-  // 固定費の見込み・予定の出費の残りは、これから先のサイクルにだけ含める（過去のサイクルは実績だけ）
-  const estimateCycles = cyclesOfYear.map((c) => c.cycle).filter((c) => kindOf(c) !== 'past')
+  // 固定費の見込み・予定の出費の残りは、これから先のサイクルにだけ含める（過去のサイクルは実績だけ）。
+  // クレジットは利用の翌月以降に引き落とされるので、年初の給料サイクルに引き落とされる、前年末の（最大2サイクル前の）利用分も含める
+  const first = cyclesOfYear[0].cycle
+  const estimateCycles = [shiftCycle(first, -2, rule), shiftCycle(first, -1, rule), ...cyclesOfYear.map((c) => c.cycle)].filter((c) => kindOf(c) !== 'past')
   const flows = outflows(today, methods, transactions, fixedCosts, estimateCycles, planned)
 
   const toItem = (o: (typeof flows)[number], it: (typeof flows)[number]['items'][number]): PlanItem => ({
@@ -201,6 +209,7 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
       const override = overrides[overrideKey(key, method.id!)]
       let basis: Basis = 'none'
       let basisAmount = 0
+      let basisCount: number | undefined
       if (kind === 'past') basis = 'actual'
       else if (method.annualForecast === false) basis = 'off'
       else if (override != null) {
@@ -212,20 +221,24 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
           basis = 'lastYear'
           basisAmount = last.normal
         } else {
-          const rs = recent.map((c) => variableOf(method, c))
-          if (rs.some((r) => r.count > 0)) {
+          // 直近3回の完了サイクルのうち、明細があるサイクルの平均（使い始めたばかりのカードが小さくなりすぎないよう、使った回数で割る。通常支出が0円でも明細があれば数える）
+          const used = recent.map((c) => variableOf(method, c)).filter((r) => r.count > 0)
+          if (used.length > 0) {
             basis = 'recentAvg'
-            basisAmount = Math.round(rs.reduce((s, r) => s + r.normal, 0) / 3)
+            basisCount = used.length
+            basisAmount = Math.round(used.reduce((s, r) => s + r.normal, 0) / used.length)
           }
         }
       }
       // 既知分が基準を超えたら、既知分を予測合計にする（二重に数えない。予測の残りはマイナスにしない）
-      const remaining = basis === 'actual' || basis === 'off' || basis === 'none' ? 0 : Math.max(basisAmount - known.normal, 0)
+      // 手入力した額は「予測合計」そのもの（一時支出を含む既知分と比べる）。自動予測の基準は通常支出ベースなので、通常支出の既知分と比べる
+      const remaining = basis === 'actual' || basis === 'off' || basis === 'none' ? 0 : Math.max(basisAmount - (basis === 'manual' ? known.all : known.normal), 0)
       return {
         method,
         known: known.all,
         knownNormal: known.normal,
         basis,
+        ...(basisCount != null && { basisCount }),
         basisAmount,
         total: known.all + remaining,
         remaining,
@@ -240,7 +253,8 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
       const actualItems = inRange.filter(({ o, it }) => o.method.id === method.id && (it.kind ?? 'plain') === 'plain' && isRivoLabel(it.label)).map(({ o, it }) => toItem(o, it))
       if (!method.revolving && actualItems.length === 0) return []
       const payments = sched.get(method.id!) ?? []
-      const due = payments.filter((p) => inCycle(p.date, cycle) && (kind === 'future' || (kind === 'current' && p.date >= today)))
+      // 今サイクルは、引落日が今日より前でも、取り込み済みの明細がなければ予測に含める
+      const due = payments.filter((p) => inCycle(p.date, cycle) && kind !== 'past')
       const forecast = kind === 'past' ? 0 : due.reduce((s, p) => s + p.amount, 0)
       const imported = sum(actualItems) !== 0
       const excluded = method.revolving?.include === false

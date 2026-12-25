@@ -274,7 +274,7 @@ export function PasteImport({ data }: Props) {
             {parsed.rows.length}件を読み取りました（{method.name}）
           </p>
           <p className="hint" role="status">
-            {FORMAT_LABEL[parsed.format]}の明細として読み取りました
+            {FORMAT_LABEL[parsed.format]}{parsed.variant === 'eposHistory' && '（お支払履歴照会・ご利用詳細。取り込む金額は「お支払金額」）'}{parsed.variant === 'lumineHistory' && '（お支払履歴照会。取り込む金額は「今回ご請求額・弁済金」）'}の明細として読み取りました
           </p>
           {parsed.statedTotal != null && (() => {
             const sum = parsed.rows.reduce((s, r) => s + r.amount, 0)
@@ -446,6 +446,7 @@ export function PasteImport({ data }: Props) {
                         </span>
                       )}
                       {d.overseas && <span className="badge est">海外利用: {d.overseas}</span>}
+                      {d.remark && <span className="badge est">備考・変更受付など: {d.remark}</span>}
                       {d.usedAmount != null && amount != null && (
                         <span className="badge est">
                           ご利用 {yen(d.usedAmount)} → 今回のお支払い {yen(amount)}
@@ -456,7 +457,11 @@ export function PasteImport({ data }: Props) {
 
                   {d.caution && (
                     <p className="cf-warn paste-caution">
-                      {parsed.format === 'smbcbill'
+                      {parsed.variant === 'lumineHistory'
+                        ? `「${d.payType}」です。リボ・分割などの請求分で、金額はその月に実際に請求される「今回ご請求額・弁済金」を入れています（ご利用額と違うときは、明細に両方を出します）。内容を確認してから取り込んでください（初期状態では取り込みません）。`
+                        : parsed.variant === 'eposHistory'
+                        ? `「${d.payType}」です。リボ・分割などの請求分で、金額はその月に実際に支払う「お支払金額」を入れています（ご利用金額と違うときは、明細に両方を出します）。内容を確認してから取り込んでください（初期状態では取り込みません）。`
+                        : parsed.format === 'smbcbill'
                         ? `「${d.payType}」です。分割・リボ等の請求分で、金額はその月に実際に支払う「お支払い金額」を入れています。未確定明細でご利用金額を取り込み済みの場合は、二重計上になる可能性があります。内容を確認してから取り込んでください（初期状態では取り込みません）。`
                         : `「${d.payType}」です。分割・リボなどは、ご利用金額とその月の請求額が同じとは限りません。月額には変換せず、ご利用金額のまま入っています。内容を確認して、必要なら金額を直してから取り込んでください（初期状態では取り込みません）。`}
                     </p>

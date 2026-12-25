@@ -1546,3 +1546,217 @@ describe('三井住友カード請求明細: 先頭の記号が「B#」「#」�
     expect(detectFormat('2026\n12/13\t****-****-****-0000\t店\t3,000')).toBe('lumine')
   })
 })
+
+describe('エポスカード「お支払履歴照会（ご利用詳細）」形式', () => {
+  // 実例（見出しと 1 行）。見出しに「支払区分」「お支払金額」がある
+  const HEADER = 'ご利用年月日\tご利用場所\tご利用内容\tご利用金額　※1\t支払区分\tお支払金額　※2\t備考'
+  const GOOGLE = '2025/12/4\tＧＯＯＧＬＥ　ＭＯＮＳＴＥＲ　ＨＵＮＴＥＲ　　\t－\t2,200円\t1回払い\t2,200円'
+  const epos = { id: 'epos', name: 'エポスカード', kind: 'credit', closingDay: 27, paymentDay: 27, monthOffset: 1 } as PaymentMethod
+  const hrow = (d: string, store: string, used: string, kind: string, pay: string, remark = '') => `${d}\t${store}　\t－\t${used}\t${kind}\t${pay}\t${remark}`
+
+  it('見出しで、お支払履歴照会形式と、従来の「備考・リボ変更」形式を区別する', () => {
+    const p = parseStatement(`${HEADER}\n${GOOGLE}`)
+    expect(p.format).toBe('epos')
+    expect(p.variant).toBe('eposHistory')
+    // 従来の形式（見出しは「備考」「リボ変更」）は、そのまま
+    const old = parseStatement('ご利用年月日\tご利用場所\tご利用内容\tご利用金額\t備考\tリボ変更\n2026/12/21\t店名A　\t\t\t\t－\t290円\t\t')
+    expect(old.format).toBe('epos')
+    expect(old.variant).toBeUndefined()
+    expect(old.rows[0]).toMatchObject({ amount: 290 })
+    expect(old.rows[0].payType).toBeUndefined()
+  })
+
+  it('実例: お支払金額 2,200円・1回払いを、そのまま読む（リボ変更と誤判定しない）', () => {
+    const p = parseStatement(`${HEADER}\n${GOOGLE}`)
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(1)
+    expect(p.rows[0]).toMatchObject({ date: '2025-12-04', store: 'ＧＯＯＧＬＥ　ＭＯＮＳＴＥＲ　ＨＵＮＴＥＲ', amount: 2200, payType: '1回払い', note: '' })
+    expect(p.rows[0].usedAmount).toBeUndefined() // ご利用金額とお支払金額が同じ
+  })
+
+  it('1回払いは、初期状態で取り込み対象（注意表示なし）', () => {
+    const p = parseStatement(`${HEADER}\n${GOOGLE}`)
+    const d = buildDrafts(p.rows, [])
+    expect(d[0]).toMatchObject({ caution: false, payType: '1回払い' })
+    expect(d[0].include).not.toBe(false)
+    const out = planPaste(d, epos, [], p.newestFirst)
+    expect(out.adds.map((t) => [t.date, t.amount])).toEqual([['2025-12-04', 2200]])
+  })
+
+  it('見出しなしでも、ご利用金額の次が支払区分・その次が金額の並びなら、同じ形式として読む', () => {
+    const p = parseStatement(GOOGLE)
+    expect(p.variant).toBe('eposHistory')
+    expect(p.rows[0]).toMatchObject({ amount: 2200, payType: '1回払い' })
+  })
+
+  it('取り込む金額は「お支払金額」。ご利用金額と違うときは、ご利用金額も残す。リボ・分割は注意表示で、初期状態では取り込まない', () => {
+    const text = [
+      HEADER,
+      hrow('2025/12/4', '店A', '1,000円', '1回払い', '1,000円'),
+      hrow('2025/12/3', '店B', '30,000円', 'リボ払い', '1,500円'),
+      hrow('2025/12/2', '店C', '12,000円', '3回払い', '4,000円'),
+      hrow('2025/12/1', '店D', '500円', '1回払い', '500円'),
+    ].join('\n')
+    const p = parseStatement(text)
+    expect(p.unparsed).toEqual([])
+    expect(p.rows.map((r) => [r.amount, r.payType, r.usedAmount])).toEqual([
+      [1000, '1回払い', undefined],
+      [1500, 'リボ払い', 30000],
+      [4000, '3回払い', 12000],
+      [500, '1回払い', undefined],
+    ])
+    const d = buildDrafts(p.rows, [])
+    expect(d.map((x) => [x.caution, x.include])).toEqual([[false, undefined], [true, false], [true, false], [false, undefined]])
+    const out = planPaste(d, epos, [], p.newestFirst)
+    expect(out.adds.map((t) => t.memo)).toEqual(['店A', '店D'])
+    const r = resolveDrafts(d, 'epos', [], p.newestFirst, epos)
+    expect(bulkInclude(d, r, true).map((x) => x.include)).toEqual([true, false, false, true])
+  })
+
+  it('備考の取消表示は、従来の形式と同じく取消として扱う（取消日・マイナス金額・メモ「店名（取消）」）', () => {
+    const text = [HEADER, hrow('2025/12/5', '店名C', '20,000円', '1回払い', '20,000円'), `${hrow('2025/12/5', '店名C', '-20,000円', '1回払い', '-20,000円', 'お取消日')}\n2025/12/7`, hrow('2025/12/4', '店Z', '100円', '1回払い', '100円')].join('\n')
+    const p = parseStatement(text)
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(3)
+    expect(p.rows[1]).toMatchObject({ date: '2025-12-05', cancelDate: '2025-12-07', amount: -20000, store: '店名C（取消）', note: '取消' })
+    expect(looksLikeRefund(p.rows[1].store, p.rows[1].amount)).toBe(true)
+    const out = planPaste(buildDrafts(p.rows, []), epos, [], p.newestFirst)
+    expect(out.adds.map((t) => [t.memo, t.amount])).toEqual([['店名C', 20000], ['店名C（取消）', -20000], ['店Z', 100]])
+  })
+
+  it('取消日が備考と同じ行の後ろの列にある場合も結び付く', () => {
+    const p = parseStatement(`${HEADER}\n${hrow('2025/12/5', '店名C', '-500円', '1回払い', '-500円', 'お取消日\t2025/12/7')}`)
+    expect(p.rows[0]).toMatchObject({ cancelDate: '2025-12-07', note: '取消', amount: -500 })
+  })
+
+  it('従来の形式の「リボ変更」列の扱いは変わらない（値があれば注意・初期状態では取り込まない）', () => {
+    const OLD = 'ご利用年月日\tご利用場所\tご利用内容\tご利用金額\t備考\tリボ変更\n'
+    const orow = (d: string, store: string, amount: string, rivo = '') => `${d}\t${store}　\t\t\t\t－\t${amount}\t\t${rivo}`
+    const p = parseStatement(`${OLD}${orow('2026/12/3', '店A', '1,000円')}\n${orow('2026/12/2', '店B', '30,000円', '変更')}`)
+    expect(p.variant).toBeUndefined()
+    expect(p.rows.map((r) => [r.amount, r.payType])).toEqual([[1000, undefined], [30000, 'リボ変更（変更）']])
+    expect(buildDrafts(p.rows, []).map((x) => [x.caution, x.include])).toEqual([[false, undefined], [true, false]])
+  })
+
+  it('同じ明細を再度貼り付けても二重登録されない（日付・店名・金額・取り込みキー）', () => {
+    const p = parseStatement(`${HEADER}\n${GOOGLE}`)
+    const first = planPaste(buildDrafts(p.rows, []), epos, [], p.newestFirst)
+    const existing = first.adds.map((t, i) => ({ ...t, id: `x${i}` })) as (Transaction & { id: string })[]
+    const again = planPaste(buildDrafts(p.rows, existing), epos, existing, p.newestFirst)
+    expect(again.adds).toHaveLength(0)
+  })
+
+  it('他の形式の判定は変わらない', () => {
+    expect(detectFormat(`${HEADER}\n${GOOGLE}`)).toBe('epos')
+    expect(detectFormat('2026/12/21\n店\n1回払い\n500円')).toBe('jcb')
+    expect(detectFormat('店名A\n2026年12月19日\n1,062円\n1回\n本人')).toBe('aeon')
+    expect(detectFormat('2026/12/21\t店\t\t－\t290円\t\t')).toBe('epos')
+  })
+})
+
+describe('ルミネカード「お支払履歴照会」形式', () => {
+  // 見出しは途中で改行される（実際の貼り付けの概形）
+  const HEADER = [
+    'ご利用',
+    '年月日\t \tご利用箇所\tご利用額',
+    '（払戻額）\tご請求額',
+    '（うち手数',
+    '料・利息）\t支払区分',
+    '（今回回数',
+    '/回数）\t今回ご請求',
+    '額・弁済金',
+    '（うち手数',
+    '料・利息）\t備考\t変更受付',
+    '支払区分\t支払方法',
+    '変更',
+    '現地',
+    '通貨額\t通貨',
+    '略称\t換算',
+    'レート',
+  ].join('\n')
+  // 見出しの下の「対象カードと名前」の行（架空）。カード番号・名前は、保存も表示もしない
+  const CARD_LINE = '対象カード\tルミネカード　****-****-****-4321\t架空　花子'
+  const AUTO = '2025\n11/09\t\t大宮駅　オートチャージ（モバイル）\t3,000\n3,000\n１回払\n3,000'
+  const lumine = { id: 'lumine', name: 'ルミネカード', kind: 'credit', closingDay: 31, paymentDay: 10, monthOffset: 1 } as PaymentMethod
+  const text = (...blocks: string[]) => [HEADER, CARD_LINE, ...blocks].join('\n')
+
+  it('見出しの「ご利用箇所」「今回ご請求額・弁済金」などから、ルミネのお支払履歴照会形式と判定する（PayPay形式にならない）', () => {
+    expect(detectFormat(text(AUTO))).toBe('lumine')
+    expect(parseStatement(text(AUTO)).variant).toBe('lumineHistory')
+    // 見出しなしでも、年だけの行の次が「月/日」の並びなら同じ形式（カード番号の列はない）
+    expect(detectFormat(AUTO)).toBe('lumine')
+    expect(parseStatement(AUTO).variant).toBe('lumineHistory')
+  })
+
+  it('実例: 「2025」と「11/09」を組み合わせて 2025-11-09、金額は今回ご請求額 3,000円、支払区分「１回払」', () => {
+    const p = parseStatement(text(AUTO))
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(1)
+    expect(p.rows[0]).toMatchObject({ date: '2025-11-09', store: '大宮駅　オートチャージ（モバイル）', baseStore: '大宮駅　オートチャージ（モバイル）', amount: 3000, payType: '１回払' })
+    expect(p.rows[0].remark).toBeUndefined()
+    expect(p.rows[0].usedAmount).toBeUndefined()
+  })
+
+  it('対象カードと名前の行は読み飛ばし、カード番号・名前を、行・解析できなかった行・メモ・取り込みキーのどこにも入れない', () => {
+    const p = parseStatement(text(AUTO))
+    const d = buildDrafts(p.rows, [])
+    const out = planPaste(d, lumine, [], p.newestFirst)
+    const all = JSON.stringify({ rows: p.rows, unparsed: p.unparsed, d, adds: out.adds })
+    expect(all).not.toContain('4321')
+    expect(all).not.toContain('架空')
+    expect(all).not.toContain('花子')
+    expect(all).not.toContain('****')
+    expect(out.adds[0].importKey).toBe('paste|lumine|2025-11-09|大宮駅オートチャージ(モバイル)|3000#1')
+  })
+
+  it('１回払は、通常どおり初期状態で取り込み対象（注意表示なし）', () => {
+    const p = parseStatement(text(AUTO))
+    const d = buildDrafts(p.rows, [])
+    expect(d[0]).toMatchObject({ caution: false })
+    expect(d[0].include).not.toBe(false)
+    expect(planPaste(d, lumine, [], p.newestFirst).adds.map((t) => [t.date, t.amount])).toEqual([['2025-11-09', 3000]])
+  })
+
+  it('リボ・分割は注意表示で、初期状態では取り込まない。取り込む金額は今回ご請求額で、ご利用額と違うときはご利用額も残す', () => {
+    const rivo = '2025\n11/12\t\t店名B\t30,000\n30,000\nリボ払\n1,500'
+    const split = '2025\n11/13\t\t店名C\t12,000\n12,000\n3回払\n4,000'
+    const p = parseStatement(text(AUTO, rivo, split))
+    expect(p.unparsed).toEqual([])
+    expect(p.rows.map((r) => [r.amount, r.payType, r.usedAmount])).toEqual([
+      [3000, '１回払', undefined],
+      [1500, 'リボ払', 30000],
+      [4000, '3回払', 12000],
+    ])
+    const d = buildDrafts(p.rows, [])
+    expect(d.map((x) => [x.caution, x.include])).toEqual([[false, undefined], [true, false], [true, false]])
+    const out = planPaste(d, lumine, [], p.newestFirst)
+    expect(out.adds.map((t) => t.amount)).toEqual([3000])
+    const r = resolveDrafts(d, 'lumine', [], p.newestFirst, lumine)
+    expect(bulkInclude(d, r, true).map((x) => x.include)).toEqual([true, false, false])
+  })
+
+  it('備考・変更受付支払区分・支払方法変更・現地通貨額などに値があれば、確認画面で見せるため、内容を残す', () => {
+    const noted = '2025\n11/14\t\t店名D\t5,000\n5,000\n１回払\n5,000\t備考あり\t３回払い\t変更あり'
+    const p = parseStatement(text(AUTO, noted))
+    expect(p.rows[0].remark).toBeUndefined()
+    expect(p.rows[1]).toMatchObject({ amount: 5000, remark: '備考あり／３回払い／変更あり' })
+    const d = buildDrafts(p.rows, [])
+    expect(d[1]).toMatchObject({ remark: '備考あり／３回払い／変更あり' })
+  })
+
+  it('複数の明細（利用日は新しい順・古い順のどちらも）と、年またぎの日付', () => {
+    const p = parseStatement(text('2025\n12/20\t\t店名E\t1,000\n1,000\n１回払\n1,000', '2025\n11/09\t\t店名F\t2,000\n2,000\n１回払\n2,000'))
+    expect(p.rows.map((r) => [r.date, r.amount])).toEqual([['2025-12-20', 1000], ['2025-11-09', 2000]])
+    expect(p.newestFirst).toBe(true)
+  })
+
+  it('既存のルミネ明細表示形式（カード番号の列・割引後額）は、そのまま読める。他の形式の判定も変わらない', () => {
+    const OLD = ['ご利用', '年月日\tカード番号\tご利用箇所\tご利用額', '（割引後額）\t海外利用\t支払方法（回数）\t支払方法', '変更', '現地', '通貨額\t通貨', '略称\t換算', 'レート'].join('\n')
+    const rec = '2026\n12/13\t****-****-****-0000\t店名A\t3,000\n(2,700)\t \t\t \tショッピング１回払い\t変更'
+    const p = parseStatement(`${OLD}\n${rec}`)
+    expect(p.variant).toBeUndefined()
+    expect(p.rows[0]).toMatchObject({ date: '2026-12-13', amount: 2700, beforeDiscount: 3000 })
+    expect(detectFormat('2026/12/21\n店\n1回払い\n500円')).toBe('jcb')
+    expect(detectFormat('2026/12/21\t店\t\t－\t290円\t\t')).toBe('epos')
+  })
+})

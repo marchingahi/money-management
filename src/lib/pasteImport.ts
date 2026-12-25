@@ -45,6 +45,8 @@ export interface PasteRow {
   overseas?: string
   /** 三井住友カードの請求明細: ご利用金額（お支払い金額と違うときだけ。取り込む金額はお支払い金額） */
   usedAmount?: number
+  /** ルミネカードのお支払履歴照会: 今回ご請求額のあとの列（備考・変更受付支払区分・支払方法変更・現地通貨額など）に値があるとき、その内容。確認画面で見せる */
+  remark?: string
 }
 
 export type PasteFormat = 'paypay' | 'smbc' | 'smbcbill' | 'jcb' | 'aeon' | 'epos' | 'lumine'
@@ -59,6 +61,8 @@ export interface PasteParse {
   unparsed: { line: number; text: string }[]
   /** 利用日が新しい順に並んでいるか（古い順なら false） */
   newestFirst: boolean
+  /** エポスカードの「お支払履歴照会（ご利用詳細）」形式（見出しに「支払区分」「お支払金額」がある）。取り込む金額は「お支払金額」 */
+  variant?: 'eposHistory' | 'lumineHistory'
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -138,7 +142,11 @@ const CARD_NUMBER = /[\d*＊]{4}[-－ー][\d*＊]{4}[-－ー][\d*＊]{4}[-－ー
 export const redactCard = (s: string) => s.replace(CARD_NUMBER, '（カード番号）')
 
 const EPOS_DATE = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/
-const EPOS_HEADER_WORDS = ['ご利用年月日', 'ご利用場所', 'ご利用内容', 'ご利用金額', '備考', 'リボ変更']
+const EPOS_HEADER_WORDS = ['ご利用年月日', 'ご利用場所', 'ご利用内容', 'ご利用金額', '備考', 'リボ変更', '支払区分', 'お支払金額']
+/** お支払履歴照会形式の見出し（既存の「備考・リボ変更」形式にはない列。見出しの言葉で区別する） */
+const isEposHistoryHeader = (raw: string) => raw.includes('支払区分') && raw.includes('お支払金額')
+/** 支払区分の言葉（見出しがない貼り付けで、お支払履歴照会形式の行かを見分けるのに使う） */
+const EPOS_PAY_KIND = /回払い|リボ|分割|一括|ボーナス|キャッシング|ショッピング/
 const dashOnly = (s: string) => ['', '-'].includes(squash(s))
 
 function eposDate(s: string): YMD | undefined {
@@ -166,7 +174,23 @@ const LUMINE_PAY = /ショッピング|回払い|リボ|キャッシング|分�
 
 function looksLikeLumine(lines: string[]): boolean {
   if (lines.some((l) => /ご利用箇所|割引後額|支払方法\(回数\)/.test(l))) return true
-  return lines.some((l, i) => /^\d{4}$/.test(squash(l)) && i + 1 < lines.length && /^\s*\d{1,2}\/\d{1,2}\t[*＊\d-]{8,}\t/.test(lines[i + 1]))
+  if (lines.some((l, i) => /^\d{4}$/.test(squash(l)) && i + 1 < lines.length && /^\s*\d{1,2}\/\d{1,2}\t[*＊\d-]{8,}\t/.test(lines[i + 1]))) return true
+  // お支払履歴照会形式（見出しなし）
+  return isLumineHistoryRows(lines)
+}
+
+/** お支払履歴照会形式の明細の並び: 年だけの行の次が「月/日」で始まるタブ区切りの行（カード番号の列はない） */
+function isLumineHistoryRows(lines: string[]): boolean {
+  return lines.some((l, i) => /^\d{4}$/.test(squash(l)) && i + 1 < lines.length && /^\s*\d{1,2}\/\d{1,2}\t/.test(lines[i + 1]) && !/^\s*\d{1,2}\/\d{1,2}\t[*＊\d-]{8,}\t/.test(lines[i + 1]))
+}
+
+/** お支払履歴照会形式か: 見出しに「ご利用箇所」と「ご請求額」「今回ご請求額・弁済金」がある、または見出しなしで、カード番号の列がない明細の並び */
+function isLumineHistory(text: string): boolean {
+  const lines = text.split(/\r\n|\r|\n/).map((l) => l.normalize('NFKC'))
+  const flat = squash(lines.join(''))
+  if (flat.includes('ご利用箇所') && /弁済金|今回ご請求|ご請求額/.test(flat)) return true
+  const oldRow = lines.some((l, i) => /^\d{4}$/.test(squash(l)) && i + 1 < lines.length && /^\s*\d{1,2}\/\d{1,2}\t[*＊\d-]{8,}\t/.test(lines[i + 1]))
+  return !oldRow && isLumineHistoryRows(lines)
 }
 
 function looksLikeEpos(lines: string[]): boolean {
@@ -383,6 +407,20 @@ function parseEpos(text: string): PasteParse {
   const unparsed: PasteParse['unparsed'] = []
   const lines = text.split(/\r\n|\r|\n/).map((raw, i) => ({ line: i + 1, raw })).filter((l) => l.raw.trim() !== '')
   const fail = (l: { line: number; raw: string }) => unparsed.push({ line: l.line, text: redactCard(l.raw.replace(/\t+/g, ' ').trim()) })
+  // 見出しで形式を区別する: 「支払区分」「お支払金額」の列がある = お支払履歴照会（ご利用詳細）形式。ない = 従来の「備考・リボ変更」形式
+  const header = lines.find((l) => isEposHistoryHeader(l.raw))
+  const history = header != null
+  // お支払履歴照会形式の列の位置（「ご利用金額」の列からの相対位置）。見出しから求め、見つからなければ 支払区分・お支払金額・備考 の順
+  const hc = header?.raw.split('\t').map((c) => c.trim())
+  const col = (word: string, fallback: number) => {
+    const iUse = hc?.findIndex((c) => c.includes('ご利用金額')) ?? -1
+    const i = hc?.findIndex((c) => c.includes(word)) ?? -1
+    return iUse >= 0 && i >= 0 ? i - iUse : fallback
+  }
+  const offPay = col('支払区分', 1)
+  const offBill = col('お支払金額', 2)
+  const offRemark = col('備考', 3)
+  let anyHistoryRow = false
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i]
     const cells = l.raw.split('\t')
@@ -394,17 +432,33 @@ function parseEpos(text: string): PasteParse {
       continue
     }
     const { amountIdx } = parsed
-    const amount = parseAmountText(cells[amountIdx])
+    const used = parseAmountText(cells[amountIdx])
     // ご利用場所（末尾の全角空白は取り除く）。店名自体は明細どおり
     const place = cells[1].replace(/[\s\u3000]+$/g, '').trim()
-    if (amount == null || place === '') {
+    if (used == null || place === '') {
       fail(l)
       continue
     }
+    // お支払履歴照会形式の行か: 見出しがある、または見出しなしでも「ご利用金額の次が支払区分、その次が金額」の並び
+    const historyRow = history || (EPOS_PAY_KIND.test(squash(cells[amountIdx + 1] ?? '')) && parseAmountText(cells[amountIdx + 2] ?? '') != null)
+    anyHistoryRow ||= historyRow
     // ご利用内容: 場所と金額の間の空でない列。「－」は無視する
     const detail = cells.slice(2, amountIdx).map((c) => c.trim()).filter((c) => !dashOnly(c)).join(' ')
-    const remark = (cells[amountIdx + 1] ?? '').trim()
-    const rivo = (cells[amountIdx + 2] ?? '').trim()
+    const remark = historyRow ? (cells[amountIdx + offRemark] ?? '').trim() : (cells[amountIdx + 1] ?? '').trim()
+    const rivo = historyRow ? '' : (cells[amountIdx + 2] ?? '').trim()
+    // 取り込む金額: お支払履歴照会形式は「お支払金額」、従来の形式は「ご利用金額」。お支払金額が空なら、ご利用金額
+    let amount = used
+    let payKind: string | undefined
+    if (historyRow) {
+      const billCell = (cells[amountIdx + offBill] ?? '').trim()
+      const bill = dashOnly(billCell) ? undefined : parseAmountText(billCell)
+      if (!dashOnly(billCell) && bill == null) {
+        fail(l)
+        continue
+      }
+      amount = bill ?? used
+      payKind = (cells[amountIdx + offPay] ?? '').trim()
+    }
     const cancelled = remark.includes('取消')
     // 取消日: 同じ行の後ろの列、または備考が改行されて次の行が日付だけのとき、その日付
     let cancelDate: YMD | undefined
@@ -418,6 +472,8 @@ function parseEpos(text: string): PasteParse {
     }
     const note = cancelled ? '取消' : ''
     const installmentDetail = /リボ|分割|キャッシング/.test(detail)
+    // 支払区分: お支払履歴照会形式は、支払区分の列（1回払い以外は、確認して選ぶまで取り込まない）。従来の形式は、リボ変更の列とご利用内容から
+    const payType = historyRow ? (payKind ? payKind : installmentDetail ? detail : undefined) : rivo !== '' || installmentDetail ? (rivo !== '' ? `リボ変更（${rivo}）` : detail) : undefined
     rows.push({
       line: l.line,
       store: note ? `${place}（${note}）` : place,
@@ -425,13 +481,86 @@ function parseEpos(text: string): PasteParse {
       note,
       date,
       amount,
-      ...((rivo !== '' || installmentDetail) && { payType: rivo !== '' ? `リボ変更（${rivo}）` : detail }),
+      ...(payType != null && { payType }),
+      ...(historyRow && used !== amount && { usedAmount: used }),
       ...(cancelDate && { cancelDate }),
       ...(detail && { detail }),
     })
   }
   const newestFirst = rows.length < 2 || rows[0].date >= rows[rows.length - 1].date
-  return { format: 'epos', rows, unparsed, newestFirst }
+  return { format: 'epos', rows, unparsed, newestFirst, ...(anyHistoryRow && { variant: 'eposHistory' as const }) }
+}
+
+/**
+ * ルミネカードの「お支払履歴照会」形式。見出しは途中で改行され（ご利用箇所・ご利用額（払戻額）・ご請求額・支払区分（今回回数/回数）・
+ * 今回ご請求額・弁済金・備考・変更受付支払区分・支払方法変更・現地通貨額…）、明細は「年だけの行 → 月/日・（空の列）・ご利用箇所・ご利用額 →
+ * ご請求額・支払区分・今回ご請求額…（値ごとに改行されることがある）」。
+ * 取り込む金額は「今回ご請求額・弁済金」。見出しの下の「対象カードと名前」の行（最初の明細より前の、見出し以外の行）は読み飛ばし、
+ * カード番号・名前は保存も表示もしない（メモ・取り込みキーにも入れない）。
+ */
+function parseLumineHistory(text: string): PasteParse {
+  const rows: PasteRow[] = []
+  const unparsed: PasteParse['unparsed'] = []
+  const lines = text.split(/\r\n|\r|\n/).map((raw, i) => ({ line: i + 1, raw })).filter((l) => l.raw.trim() !== '')
+  const isBlockStart = (i: number) => /^\d{4}$/.test(squash(lines[i].raw)) && i + 1 < lines.length && /^\s*\d{1,2}\/\d{1,2}(\t|$)/.test(lines[i + 1].raw.normalize('NFKC'))
+  const PAY = /ショッピング|回払|リボ|キャッシング|分割|一括|ボーナス/
+  // カード・名前の行（カード番号・「カード」「様」を含む）は、明細の間にあっても読み飛ばす（保存も表示もしない）
+  const isCardLine = (raw: string) => new RegExp(CARD_NUMBER.source).test(raw) || raw.split('\t').some((c) => /カード|様$/.test(squash(c)) || LUMINE_CARD.test(squash(c)))
+  let i = 0
+  // 最初の明細より前（見出し・対象カードと名前の行）は読み飛ばす
+  while (i < lines.length && !isBlockStart(i)) i++
+  while (i < lines.length) {
+    if (!isBlockStart(i)) {
+      // 明細の間のカード・名前の行は読み飛ばす。それ以外は、解析できなかった行として出す
+      if (!isCardLine(lines[i].raw)) unparsed.push({ line: lines[i].line, text: redactCard(lines[i].raw.replace(/\t+/g, ' ').trim()) })
+      i++
+      continue
+    }
+    const startLine = lines[i].line
+    const year = Number(squash(lines[i].raw))
+    const first = lines[i + 1].raw.split('\t')
+    const md = squash(first[0] ?? '').match(/^(\d{1,2})\/(\d{1,2})$/)!
+    const [mo, d] = [Number(md[1]), Number(md[2])]
+    // 次の明細・カードの行までを、この明細の行とする
+    let j = i + 2
+    const body: string[][] = [first.slice(1)]
+    while (j < lines.length && !isBlockStart(j) && !isCardLine(lines[j].raw)) {
+      body.push(lines[j].raw.split('\t'))
+      j++
+    }
+    // 空でない値を、並んでいる順に平らにする（括弧つきの手数料・利息は無視）
+    const tokens = body.flat().map((c) => c.trim()).filter((c) => c !== '' && !/^\(\d*\)$/.test(squash(c)))
+    const isAmount = (t: string) => parseAmountText(t) != null
+    const payIdx = tokens.findIndex((t) => PAY.test(squash(t)))
+    const placeIdx = tokens.findIndex((t) => !isAmount(t) && !PAY.test(squash(t)))
+    const place = placeIdx >= 0 ? tokens[placeIdx] : ''
+    const used = payIdx > 0 ? tokens.slice(placeIdx + 1, payIdx).map((t) => parseAmountText(t)).find((a) => a != null) : undefined
+    const afterPay = payIdx >= 0 ? tokens.slice(payIdx + 1) : []
+    const billIdx = afterPay.findIndex(isAmount)
+    const bill = billIdx >= 0 ? parseAmountText(afterPay[billIdx]) : undefined
+    const valid = mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(year, mo, 0).getDate() && place !== '' && payIdx >= 0 && bill != null
+    if (!valid) {
+      unparsed.push({ line: startLine, text: redactCard(lines.slice(i, j).map((l) => l.raw.replace(/\t+/g, ' ').trim()).join(' ')) })
+      i = j
+      continue
+    }
+    // 今回ご請求額のあとの値（備考・変更受付支払区分・支払方法変更・現地通貨額など）は、確認画面で見せる
+    const extra = afterPay.slice(billIdx + 1).map((t) => redactCard(t))
+    rows.push({
+      line: startLine,
+      store: place,
+      baseStore: place,
+      note: '',
+      date: `${year}-${pad(mo)}-${pad(d)}`,
+      amount: bill!,
+      payType: tokens[payIdx],
+      ...(used != null && used !== bill && { usedAmount: used }),
+      ...(extra.length > 0 && { remark: extra.join('／') }),
+    })
+    i = j
+  }
+  const newestFirst = rows.length < 2 || rows[0].date >= rows[rows.length - 1].date
+  return { format: 'lumine', rows, unparsed, newestFirst, variant: 'lumineHistory' }
 }
 
 function parseLumine(text: string): PasteParse {
@@ -578,7 +707,7 @@ export function parseStatement(text: string): PasteParse {
   const format = detectFormat(text)
   if (format === 'smbcbill') return parseSmbcBill(text)
   if (format === 'epos') return parseEpos(text)
-  if (format === 'lumine') return parseLumine(text)
+  if (format === 'lumine') return isLumineHistory(text) ? parseLumineHistory(text) : parseLumine(text)
   if (format === 'aeon') return parseAeon(text)
   if (format === 'jcb') return parseJcb(text)
   if (format === 'smbc') return parseSmbc(text)
@@ -683,10 +812,12 @@ export interface PasteDraft {
   overseas?: string
   /** 三井住友カードの請求明細: ご利用金額（お支払い金額と違うときだけ。取り込む金額はお支払い金額） */
   usedAmount?: number
+  /** ルミネカードのお支払履歴照会: 備考・変更受付支払区分・支払方法変更などの内容 */
+  remark?: string
 }
 
 /** 支払区分が 1回払い 以外（空欄は通常の扱い） */
-export const isInstallment = (payType?: string) => !!payType && !/^(ショッピング)?(1回(払い)?|一括(払い)?)$/.test(squash(payType))
+export const isInstallment = (payType?: string) => !!payType && !/^(ショッピング)?(1回(払い?)?|一括(払い?)?)$/.test(squash(payType))
 
 /** ご本人以外のカード（家族カードなど）の明細か */
 export const isOtherCard = (card?: string) => !!card && !/^ご?本人$/.test(squash(card))
@@ -749,6 +880,7 @@ export function buildDrafts(
       ...(r.beforeDiscount != null && { beforeDiscount: r.beforeDiscount }),
       ...(r.overseas && { overseas: r.overseas }),
       ...(r.usedAmount != null && { usedAmount: r.usedAmount }),
+      ...(r.remark && { remark: r.remark }),
       caution: isInstallment(r.payType),
       // 分割・リボなどは、月ごとの請求額と違うことがあるので、確認して選ぶまで取り込まない
       ...(isInstallment(r.payType) && { include: false }),

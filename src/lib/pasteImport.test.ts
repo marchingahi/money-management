@@ -1312,3 +1312,142 @@ describe('ルミネカード形式（見出し・日付・金額が途中で改�
     expect(detectFormat('店名A\n2026年12月19日\n1,062円\n1回\n本人')).toBe('aeon')
   })
 })
+
+describe('三井住友カード請求明細形式（確定した請求。B# で始まるタブ区切り）', () => {
+  // 見出しは途中で改行される。利用者名・マスクされたカード番号の行が続く（架空）
+  const HEADER = ['ご利用日\tご利用店名 ※\tご利用金額\t支払区分\t今回回数\tお支払い', '金額\t（お支払い総額）\t（内手数料）\t備考'].join('\n')
+  const USER = '三井 架空\t1234-56**-****-7890'
+  const bill = (d: string, store: string, used: string, kubun: string, count: string, pay: string, tail = '') => `B#\t${d}\t${store}\t${used}\t${kubun}\t${count}\t${pay}\t\t\t${tail}`
+  // 店名は架空。17件・お支払い金額の合計 43,045円（うち1件は分割で、ご利用金額とお支払い金額が違う）
+  const ROWS = [
+    bill('26/12/20', 'タッチ決済交通利用（中部）／ＮＦＣ', '480', '1', '1', '480'),
+    bill('26/12/20', 'セブン－イレブン', '1,422', '1', '1', '1,422'),
+    bill('26/12/18', 'スターバックス コーヒー ジャパン', '3,000', '1', '1', '3,000'),
+    bill('26/12/17', 'ドラッグストアＡ', '2,280', '1', '1', '2,280'),
+    bill('26/12/15', 'ネットショップＢ', '1,980', '1', '1', '1,980'),
+    bill('26/12/15', 'ネットショップＢ', '1,980', '1', '1', '1,980'),
+    bill('26/12/12', '書店Ｃ', '1,100', '1', '1', '1,100'),
+    bill('26/12/10', 'ランチ店Ｄ', '850', '1', '1', '850'),
+    bill('26/12/08', 'ガソリンスタンドＥ', '600', '1', '1', '600'),
+    bill('26/12/05', 'コンビニＦ', '796', '1', '1', '796'),
+    bill('26/12/04', '家電店Ｇ', '30,000', '3', '2', '10,000'),
+    `${bill('26/12/03', 'OVERSEAS SHOP', '5,100', '1', '1', '5,100')}\t35.00\tUSD\t142.86\t26/12/01`,
+    bill('26/12/02', '店Ｈ', '2,000', '1', '1', '2,000', '◎'),
+    bill('26/12/02', '店Ｉ', '1,200', '1', '1', '1,200'),
+    bill('26/12/01', '全角の店', '３，５００', '１', '１', '３，５００'),
+    bill('26/11/30', '店Ｊ', '3,757', '1', '1', '3,757'),
+    bill('26/11/29', '店Ｋ', '3,000', '1', '1', '3,000'),
+  ].join('\n')
+  const TOTAL = '＜お支払金額総合計＞\t43,045'
+  const TEXT = `${HEADER}\n${USER}\n${ROWS}\n${TOTAL}\n`
+  const olive = { id: 'olive', name: 'Olive（三井住友）', kind: 'credit', closingDay: 15, paymentDay: 10, monthOffset: 1 } as PaymentMethod
+  const planFor = (text: string, existing: (Transaction & { id: string })[] = [], month?: string) => {
+    const p = parseStatement(text)
+    return planPaste(buildDrafts(p.rows, existing, [], month), olive, existing, p.newestFirst)
+  }
+
+  it('「B#」の行、または見出しから判定し、三井住友カードの未確定明細・他形式と誤判定しない', () => {
+    expect(detectFormat(TEXT)).toBe('smbcbill')
+    expect(detectFormat(ROWS)).toBe('smbcbill')
+    expect(detectFormat(`${HEADER}\n${USER}`)).toBe('smbcbill') // 見出しだけでも
+    expect(detectFormat('26/12/20\t店\tご本人\t1回払い\t\t27/01\t480\t')).toBe('smbc')
+    expect(detectFormat(SAMPLE)).toBe('paypay')
+    expect(detectFormat('2026/12/21\n店\n1回払い\n500円')).toBe('jcb')
+  })
+
+  it('17件・お支払い金額の合計43,045円として読める（見出しの途中改行・利用者行・合計行は明細にしない）', () => {
+    const p = parseStatement(TEXT)
+    expect(p.format).toBe('smbcbill')
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(17)
+    expect(p.rows.reduce((s, r) => s + r.amount, 0)).toBe(43045)
+    expect(p.statedTotal).toBe(43045)
+    expect(p.newestFirst).toBe(true)
+    expect(p.rows[0]).toMatchObject({ date: '2026-12-20', amount: 480, store: 'タッチ決済交通利用（中部）／ＮＦＣ', payType: '1回払い' })
+  })
+
+  it('利用者名・カード番号の行は、行にも解析できなかった行にも、取り込み内容にも出ない', () => {
+    const p = parseStatement(TEXT)
+    const out = planPaste(buildDrafts(p.rows, []), olive, [], p.newestFirst)
+    for (const v of [p.rows, p.unparsed, out.adds]) expect(JSON.stringify(v)).not.toMatch(/三井 架空|1234|7890|\*\*\*\*/)
+    // 解析できなかった行にカード番号が含まれるときは伏せる
+    const bad = parseStatement(`${TEXT}${bill('26/13/40', '壊れた行', '100', '1', '1', '100', '9999-88**-****-1111')}\n`)
+    expect(bad.rows).toHaveLength(17)
+    expect(bad.unparsed).toHaveLength(1)
+    expect(bad.unparsed[0].text).toContain('（カード番号）')
+    expect(JSON.stringify(bad.unparsed)).not.toMatch(/9999|1111|\*\*\*\*/)
+    // 名前の行が別の行になっていても読み飛ばす
+    const split = parseStatement(`${HEADER}\n三井 架空\n1234-56**-****-7890\n${bill('26/12/20', '店', '100', '1', '1', '100')}`)
+    expect(split.unparsed).toEqual([])
+    expect(split.rows).toHaveLength(1)
+  })
+
+  it('取り込む金額は「お支払い金額」。ご利用金額と違うときは分かる。全角数字・店名の全角は明細どおり', () => {
+    const p = parseStatement(TEXT)
+    const split = p.rows.find((r) => r.store === '家電店Ｇ')!
+    expect(split).toMatchObject({ amount: 10000, usedAmount: 30000 })
+    expect(p.rows.find((r) => r.store === 'セブン－イレブン')!.usedAmount).toBeUndefined()
+    const full = p.rows.find((r) => r.store === '全角の店')!
+    expect(full).toMatchObject({ amount: 3500, payType: '1回払い' }) // 支払区分・今回回数が全角の「１」
+    const d = buildDrafts(p.rows, [])
+    expect(planPaste(d, olive, [], true).adds.find((t) => t.memo === 'セブン－イレブン')!.importKey).toBe('paste|olive|2026-12-20|セブン-イレブン|1422#1')
+  })
+
+  it('1回払い以外は支払区分・今回回数を表示し、分割等は注意の対象で初期状態では取り込まず、一括取り込みの対象にもしない', () => {
+    const p = parseStatement(TEXT)
+    const d = buildDrafts(p.rows, [])
+    const i = p.rows.findIndex((r) => r.store === '家電店Ｇ')
+    expect(d[i]).toMatchObject({ payType: '支払区分 3・今回回数 2', usedAmount: 30000, caution: true, include: false })
+    expect(d.filter((x) => x.caution)).toHaveLength(1)
+    expect(planPaste(d, olive, [], true).adds).toHaveLength(16)
+    const r = resolveDrafts(d, 'olive', [], true, olive)
+    expect(bulkInclude(d, r, true)[i].include).toBe(false)
+  })
+
+  it('備考の「◎」は無視し、海外利用の列に値があっても、お支払い金額を取り違えない', () => {
+    const p = parseStatement(TEXT)
+    expect(p.rows.find((r) => r.store === '店Ｈ')).toMatchObject({ amount: 2000 })
+    expect(p.rows.find((r) => r.store === 'OVERSEAS SHOP')).toMatchObject({ amount: 5100 })
+    expect(p.unparsed).toEqual([])
+  })
+
+  it('お支払金額総合計と明細の合計が合わないときは、差が分かる（合計行は明細にしない）', () => {
+    const p = parseStatement(TEXT.replace('43,045', '43,000'))
+    expect(p.statedTotal).toBe(43000)
+    expect(p.rows.reduce((s, r) => s + r.amount, 0) - p.statedTotal!).toBe(45)
+    expect(p.rows).toHaveLength(17)
+    // 合計が次の行にある形
+    expect(parseStatement(`${ROWS}\n＜お支払金額総合計＞\n43,045`).statedTotal).toBe(43045)
+    expect(parseStatement(ROWS).statedTotal).toBeUndefined()
+  })
+
+  it('支払月は貼り付け前の指定を全明細の初期値にし、未指定なら選んだ支払い方法から計算する。明細ごとに変えられる', () => {
+    expect(planFor(TEXT).adds.every((t) => t.paymentMonth === undefined)).toBe(true)
+    expect(planFor(TEXT, [], '2027-01').adds.every((t) => t.paymentMonth === '2027-01')).toBe(true)
+  })
+
+  it('再貼り付けしても二重登録されない。同じ日・同じ店・同じ金額の複数件は出現順で区別される。登録済みの可能性は取り込まない', () => {
+    const first = planFor(TEXT)
+    expect(first.adds).toHaveLength(16) // 分割の1件は初期状態では取り込まない
+    expect(first.adds.filter((t) => t.memo === 'ネットショップＢ').map((t) => t.importKey).sort()).toEqual([
+      'paste|olive|2026-12-15|ネットショップb|1980#1',
+      'paste|olive|2026-12-15|ネットショップb|1980#2',
+    ])
+    const again = planFor(TEXT, first.adds)
+    expect(again.adds).toHaveLength(0)
+    expect(again.counts.duplicate).toBe(16)
+    // 未確定明細で取り込み済み（同じ日・同じ店・同じ金額）のものは、確定請求でも重複になる
+    const unconfirmed = parseStatement('26/12/20\tセブン－イレブン\tご本人\t1回払い\t\t27/01\t1,422\t')
+    const pre = planPaste(buildDrafts(unconfirmed.rows, []), olive, [], true).adds
+    expect(planFor(TEXT, pre).counts.duplicate).toBe(1)
+    // 手入力の既存明細と一致するものは「登録済みの可能性」
+    const manual = tx({ id: 'm1', methodId: 'olive', date: '2026-12-18', amount: 3000, memo: '', category: UNCATEGORIZED })
+    expect(planFor(TEXT, [manual]).counts.maybe).toBe(1)
+  })
+
+  it('他の形式（PayPay・三井住友未確定明細・JCB／JAL・イオン・エポス・ルミネ）の判定は変わらない', () => {
+    expect(detectFormat('店名A\n2026年12月19日\n1,062円\n1回\n本人')).toBe('aeon')
+    expect(detectFormat('2026/12/21\t店\t\t－\t290円\t\t')).toBe('epos')
+    expect(detectFormat('2026\n12/13\t****-****-****-0000\t店\t3,000')).toBe('lumine')
+  })
+})

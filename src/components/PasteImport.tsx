@@ -42,6 +42,7 @@ const STATUS_LABEL: Record<DraftStatus, string> = {
 /** 形式ごとに、取り込み先の支払い方法として想定するカードの名前（確認用。自動では変更しない） */
 const EXPECTED_CARD: Partial<Record<PasteFormat, { label: string; test: RegExp }>> = {
   smbc: { label: '三井住友カード（Olive）', test: /olive|オリーブ|三井住友|smbc|visa|ビザ/i },
+  smbcbill: { label: '三井住友カード（Olive）', test: /olive|オリーブ|三井住友|smbc|visa|ビザ/i },
   // JCBカードW と JALカードは同じ形式。どちらを選んでいても注意は出さない（PayPay・Olive など別のカードのときだけ出す）
   aeon: { label: 'イオンカード', test: /aeon|イオン/i },
   epos: { label: 'エポスカード', test: /epos|エポス/i },
@@ -51,6 +52,7 @@ const EXPECTED_CARD: Partial<Record<PasteFormat, { label: string; test: RegExp }
 const FORMAT_LABEL: Record<PasteFormat, string> = {
   paypay: 'PayPayカード形式（店名・利用日・金額の3行1組）',
   smbc: '三井住友カード形式',
+  smbcbill: '三井住友カード請求明細形式',
   jcb: 'JCB／JALカード形式（利用日・店名・支払区分・金額の4行1組）',
   aeon: 'イオンカード形式（店名・利用日・金額・支払回数・利用者の5行1組）',
   epos: 'エポスカード形式',
@@ -274,6 +276,16 @@ export function PasteImport({ data }: Props) {
           <p className="hint" role="status">
             {FORMAT_LABEL[parsed.format]}の明細として読み取りました
           </p>
+          {parsed.statedTotal != null && (() => {
+            const sum = parsed.rows.reduce((s, r) => s + r.amount, 0)
+            const ok = sum === parsed.statedTotal
+            return (
+              <p className={ok ? 'muted small' : 'cf-warn'} role="status">
+                お支払金額総合計 {yen(parsed.statedTotal)}／読み取った明細のお支払い金額の合計 {yen(sum)}
+                {ok ? '（一致しています）' : `（${yen(Math.abs(sum - parsed.statedTotal))}ずれています。読み取れなかった行がないか確認してください）`}
+              </p>
+            )
+          })()}
           <label className="field">
             <span className="field-label">支払い方法（取り込み先）</span>
             <select value={methodId} onChange={(e) => changeMethod(e.target.value)} disabled={saving}>
@@ -434,12 +446,19 @@ export function PasteImport({ data }: Props) {
                         </span>
                       )}
                       {d.overseas && <span className="badge est">海外利用: {d.overseas}</span>}
+                      {d.usedAmount != null && amount != null && (
+                        <span className="badge est">
+                          ご利用 {yen(d.usedAmount)} → 今回のお支払い {yen(amount)}
+                        </span>
+                      )}
                     </span>
                   </div>
 
                   {d.caution && (
                     <p className="cf-warn paste-caution">
-                      「{d.payType}」です。分割・リボなどは、ご利用金額とその月の請求額が同じとは限りません。月額には変換せず、ご利用金額のまま入っています。内容を確認して、必要なら金額を直してから取り込んでください（初期状態では取り込みません）。
+                      {parsed.format === 'smbcbill'
+                        ? `「${d.payType}」です。分割・リボ等の請求分で、金額はその月に実際に支払う「お支払い金額」を入れています。未確定明細でご利用金額を取り込み済みの場合は、二重計上になる可能性があります。内容を確認してから取り込んでください（初期状態では取り込みません）。`
+                        : `「${d.payType}」です。分割・リボなどは、ご利用金額とその月の請求額が同じとは限りません。月額には変換せず、ご利用金額のまま入っています。内容を確認して、必要なら金額を直してから取り込んでください（初期状態では取り込みません）。`}
                     </p>
                   )}
 

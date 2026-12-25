@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { UNCATEGORIZED } from './excelImport'
-import { billingOf, defaultPaymentMonth, entryPaymentMonth } from './billing'
+import { entryPaymentMonth } from './billing'
+import { billingOf, defaultPaymentMonth } from './testSupport'
 import {
   bulkFill,
   canFillPaymentMonth,

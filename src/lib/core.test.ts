@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { buildCore, buildFlows, flattenStream, budgetImpactFor } from './core'
 import { buildDemoData } from './demo'
 import { buildOutlook } from './outlook'
-import { legacyAssemble } from './golden/legacyAssemble'
 import { ALL_SCENARIOS, TODAY, s1, s4, s5, s7, s11 } from './golden/scenarios'
 import { outflowKey, cycleEvents, committedBillings, debitAmount } from './budget'
 import { ledgerFromEvents, accountLedger } from './ledger'
@@ -10,25 +9,6 @@ import { snapshot } from './golden/harness'
 
 const demo = buildDemoData(TODAY)
 const cases: [string, ReturnType<typeof s1>][] = [...ALL_SCENARIOS.map(([n, b]) => [n, b()] as [string, ReturnType<typeof s1>]), ['demo', demo]]
-
-describe('コアは、段階2より前の組み立てと同じ結果を返す', () => {
-  it.each(cases)('%s', (_n, data) => {
-    const old = legacyAssemble(data, TODAY)
-    const core = buildCore(data, TODAY)
-    expect(core.cycle).toEqual(old.cycle)
-    expect(core.incomeCycle).toEqual(old.incomeCycle)
-    expect(core.cycles).toEqual(old.cycles)
-    expect(core.lead).toEqual(old.lead)
-    expect(core.flows).toEqual(old.flows)
-    expect(core.cashflows.slice(core.lead.length)).toEqual(old.cfs)
-    expect(core.carries).toEqual(old.carries)
-    // 確定済みの引落（committed）だけは、S11 のように口座指定の請求があるときに意図して変わる。それ以外の予算の数字は同じ
-    const { committed: _c, committedTotal: _t, realRemaining: _r, ...rest } = core.summary
-    const { committed: _c2, committedTotal: _t2, realRemaining: _r2, ...oldRest } = old.s
-    expect(rest).toEqual(oldRest)
-    if (_n !== 'S11') expect(core.summary).toEqual(old.s)
-  })
-})
 
 describe('入出金イベントの流れ', () => {
   const core = buildCore(s5(), TODAY)

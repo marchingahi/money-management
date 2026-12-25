@@ -373,30 +373,6 @@ export function SettingsView({ data, onGoto }: { data: AppData; onGoto?: (tab: '
             先取り貯金（月額）
             <NumInput value={settings.savings} onCommit={(v) => repo.update('settings', 'main', { savings: v })} />
           </label>
-          <label className="wide">
-            今サイクルの予算に使う手取り
-            <select
-              value={settings.budgetIncome ?? 'next'}
-              onChange={(e) =>
-                repo.update('settings', 'main', { budgetIncome: e.target.value as 'next' | 'current' })
-              }
-            >
-              <option value="next">次の給料（カード払いが中心）</option>
-              <option value="current">今回の給料（現金払いが中心）</option>
-            </select>
-          </label>
-          <label className="wide">
-            給料ごとの残りの初期表示
-            <select
-              value={settings.cashflowInitial ?? 'current'}
-              onChange={(e) =>
-                repo.update('settings', 'main', { cashflowInitial: e.target.value as 'current' | 'next' })
-              }
-            >
-              <option value="current">今回の給料</option>
-              <option value="next">次の給料</option>
-            </select>
-          </label>
           {accounts.length > 1 && (
             <label className="wide">
               先取り貯金を出す口座
@@ -418,17 +394,50 @@ export function SettingsView({ data, onGoto }: { data: AppData; onGoto?: (tab: '
         </label>
         <p className="muted small">給料日が休みの場合は前倒しで振り込まれるため、サイクルもその日から始めます。下の「月ごとの個別指定」はこの調整をせず、指定した日のまま使います。</p>
         <CycleOverrides settings={settings} />
+        {/* 予算の見方（ほとんど変更しない設定）。既定のままで使える。変更しない人の数字は変わらない */}
+        <details className="advanced">
+          <summary>予算の見方（詳細設定・通常は変更しません）</summary>
+          <p className="muted small">
+            既定は「次の給料／賞与は予算に含めない／給料ごとの残りは今回の給料から」です。どれを変えても、現金ベースの使える額・口座の繰越・引落予定は変わりません（変わるのは「予算の残り」と、給料ごとの残りの最初の表示だけです）。
+          </p>
+          <div className="form-grid">
+          <label className="wide">
+            「予算の残り」に使う手取り
+            <select
+              value={settings.budgetIncome ?? 'next'}
+              onChange={(e) =>
+                repo.update('settings', 'main', { budgetIncome: e.target.value as 'next' | 'current' })
+              }
+            >
+              <option value="next">次の給料（カード払いが中心）</option>
+              <option value="current">今回の給料（現金払いが中心）</option>
+            </select>
+          </label>
+          <label className="wide">
+            給料ごとの残りの最初の表示
+            <select
+              value={settings.cashflowInitial ?? 'current'}
+              onChange={(e) =>
+                repo.update('settings', 'main', { cashflowInitial: e.target.value as 'current' | 'next' })
+              }
+            >
+              <option value="current">今回の給料</option>
+              <option value="next">次の給料</option>
+            </select>
+          </label>
+          </div>
         <label className="check">
           <input
             type="checkbox"
             checked={settings.bonusInBudget === true}
             onChange={(e) => repo.update('settings', 'main', { bonusInBudget: e.target.checked })}
           />
-          <span>賞与を今サイクルの予算（あと使える額）にも含める</span>
+          <span>賞与を今サイクルの「予算の残り」にも含める</span>
         </label>
         <p className="muted small">
           オフ（既定）のときは、賞与は口座の残高と「給料ごとの残り」にだけ反映し、毎月使える額は増やしません。オンにすると、賞与が収入になる期間（入金後に最初に来る給料日から始まる期間）の予算に含めます。
         </p>
+        </details>
       </section>
 
       <section className="card" id="set-account">

@@ -1,21 +1,7 @@
-import { nominalPaymentMonth, resolveDates } from './resolveDates'
-import type { PaymentMethod, YMD } from './types'
-
-export interface Billing {
-  /** この利用が含まれる締め日 */
-  closingDate: YMD
-  /** 口座から引き落とされる日（休業日は翌営業日） */
-  paymentDate: YMD
-}
+import type { YMD } from './types'
 
 /**
- * 利用日と支払い方法から計算した、名目の○月払い（'yyyy-MM'）。引落日が休みで翌営業日にずれても、月は支払日の月のまま。
- * クレジット以外は null。paymentMonth を指定しないときの、billingOf と同じ計算（実体は resolveDates.ts）。
- */
-export const defaultPaymentMonth = nominalPaymentMonth
-
-/**
- * 支出の編集画面で保存する引落月。
+ * 支出の編集画面で保存する○月払い（`Transaction.paymentMonth`）。
  * 画面で指定した（または解除した）ときはその内容。何も操作していなければ、取り込みなどで保存済みの引落月を、
  * 利用日と支払い方法が変わっていない間だけ引き継ぐ（変えたときは計算に戻す）。
  * @param edit null: 未操作 / '': 解除（計算に戻す） / 'yyyy-MM': 指定
@@ -28,14 +14,4 @@ export function entryPaymentMonth(
 ): string | undefined {
   if (edit !== null) return edit || undefined
   return initial?.paymentMonth && date === initial.date && methodId === initial.methodId ? initial.paymentMonth : undefined
-}
-
-/**
- * 利用日と支払い方法から、締め日と引落日を求める（実体は resolveDates.ts。ここは従来の形の入口）。
- * クレジット以外は利用日にそのままお金が出ていく扱い。
- * paymentMonth（名目の○月払いの指定）を指定すると、計算ではなくその月の支払日から休業日調整した日を引落日とする。
- */
-export function billingOf(date: YMD, method: PaymentMethod, paymentMonth?: string): Billing {
-  const { closingDate, paymentDate } = resolveDates(date, method, { paymentMonth })
-  return { closingDate, paymentDate }
 }

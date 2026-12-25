@@ -6,16 +6,18 @@ import { useSyncStatus } from './sync/status'
 import { todayYMD } from './lib/dates'
 import { EntryForm } from './components/EntryForm'
 import { History } from './components/History'
+import { AnnualPlanView } from './components/AnnualPlanView'
 import { Home } from './components/Home'
 import { SettingsView } from './components/SettingsView'
 import type { Transaction } from './lib/types'
 import { useData } from './useData'
 
-type Tab = 'home' | 'history' | 'settings'
+type Tab = 'home' | 'history' | 'plan' | 'settings'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'home', label: 'ホーム', icon: '◎' },
   { id: 'history', label: '履歴', icon: '☰' },
+  { id: 'plan', label: '年間計画', icon: '▦' },
   { id: 'settings', label: '設定', icon: '⚙' },
 ]
 
@@ -73,6 +75,7 @@ export default function App() {
       <main className="app-main">
         {tab === 'home' && <Home data={data} onEntry={(initial) => setEntry(initial ?? {})} />}
         {tab === 'history' && <History data={data} onEdit={setEntry} />}
+        {tab === 'plan' && <AnnualPlanView data={data} />}
         {tab === 'settings' && <SettingsView data={data} />}
       </main>
 

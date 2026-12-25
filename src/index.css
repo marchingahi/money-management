@@ -383,4 +383,45 @@ button:active:not(:disabled) { opacity: 0.8; }
 .rule-actions .icon-btn { min-width: 44px; }
 .paste-names { margin-top: 4px; overflow-wrap: anywhere; }
 .paste-reason { margin-top: 4px; overflow-wrap: anywhere; }
+.method-extra { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 4px; }
+.method-extra .check { margin-top: 6px; font-size: 13px; line-height: 1.5; }
 .refund-input { color: var(--neg); font-weight: 700; }
+
+/* 年間計画 */
+.plan { display: flex; flex-direction: column; gap: 12px; }
+.plan-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 12px 0; }
+.plan-summary > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 10px; background: var(--bg); }
+.plan-summary strong { font-size: 16px; font-variant-numeric: tabular-nums; }
+.plan-summary strong.neg { color: var(--neg); }
+.plan-opening { margin-top: 4px; }
+.plan-unit { margin: 0 0 4px; }
+.plan-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch;
+  background:
+    linear-gradient(to right, var(--surface) 30%, transparent) left center / 24px 100% no-repeat local,
+    linear-gradient(to left, var(--surface) 30%, transparent) right center / 24px 100% no-repeat local,
+    linear-gradient(to right, rgb(0 0 0 / 0.18), transparent) left center / 10px 100% no-repeat scroll,
+    linear-gradient(to left, rgb(0 0 0 / 0.18), transparent) right center / 10px 100% no-repeat scroll; }
+.plan-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.plan-table th, .plan-table td { padding: 7px 8px; text-align: right; white-space: nowrap; border-top: 1px solid var(--border); vertical-align: top; }
+.plan-table thead th { color: var(--muted); font-weight: 600; font-size: 12px; border-top: none; text-align: center; }
+.plan-table thead tr:first-child th { border-bottom: 1px solid var(--border); }
+.plan-table tbody th, .plan-table tfoot th, .plan-table thead tr:first-child th:first-child { text-align: left; position: sticky; left: 0; z-index: 1; background: var(--surface); box-shadow: 1px 0 0 var(--border); min-width: 108px; }
+.plan-table td.neg { color: var(--neg); }
+.plan-table td.neg::before { content: '▼ '; font-size: 11px; }
+.plan-table tfoot th, .plan-table tfoot td { border-top: 2px solid var(--text); font-weight: 700; }
+.plan-row { cursor: pointer; }
+.plan-row:active td, .plan-row:active th { background: var(--tap); }
+.plan-row.current td, .plan-row.current th { background: var(--warn-soft); }
+.plan-row.current th { box-shadow: inset 4px 0 0 var(--accent), 1px 0 0 var(--border); padding-left: 12px; }
+.plan-row.future td { font-style: italic; }
+.plan-month { display: block; font-weight: 700; }
+.plan-sub { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
+.plan-row.current .plan-sub { color: var(--warn-text); }
+.plan-kind { display: inline-block; margin: 2px 0 0; font-weight: 700; }
+.plan-kind.past { background: var(--border); color: var(--muted); }
+.plan-kind.current { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent); }
+.plan-kind.future { background: var(--warn-soft); color: var(--warn-text); border: 1px dashed currentColor; }
+.plan-cell { cursor: pointer; }
+.plan-note { white-space: normal; text-align: left; min-width: 140px; }
+.plan-toggle { display: block; margin: 2px auto 0; min-height: 32px; font-size: 12px; justify-content: center; }
+.plan-cards td, .plan-cards th { min-width: 92px; }

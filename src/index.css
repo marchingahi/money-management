@@ -60,6 +60,7 @@ h1, h2, p { margin: 0; }
 .card h2 { font-size: 16px; font-weight: 700; margin-bottom: 10px; line-height: 1.4; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; line-height: 1.55; }
+.nowrap { white-space: nowrap; }
 
 /* hero */
 .hero-label { margin-top: 10px; font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -110,6 +111,8 @@ h1, h2, p { margin: 0; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; flex: 1; }
 .btn.danger { color: var(--neg); }
 .btn:disabled { opacity: 0.45; cursor: default; }
+/* 保存できないときは、文字が読める配色のまま「押せない」ことが分かるようにする */
+.btn.primary:disabled { opacity: 1; background: var(--border); border-color: var(--border); color: var(--muted); }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; border: none; background: none; border-radius: 12px; font-size: 22px; padding: 0; cursor: pointer; color: var(--muted); }
 .link-btn { display: inline-flex; align-items: center; justify-content: flex-end; min-height: 40px; border: none; background: none; padding: 6px 8px; margin: -6px -8px; color: var(--accent); font-size: 14px; cursor: pointer; text-align: right; border-radius: 8px; }
@@ -197,7 +200,7 @@ input, select { width: 100%; min-height: 44px; padding: 9px 10px; border: 1px so
 .cf-tab-label { font-size: 12px; color: var(--muted); }
 .cf-tab-amount { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cf-tab-amount.neg, .amount.neg { color: var(--neg); }
-.cf-tab-note { font-size: 11px; color: var(--warn-text); background: var(--warn-soft); border-radius: 4px; padding: 0 4px; }
+.cf-tab-note { font-size: 12px; color: var(--warn-text); background: var(--warn-soft); border-radius: 4px; padding: 0 4px; }
 .cf-period { margin: 12px 0 2px; }
 .list li.cf-total { border-top: 2px solid var(--text); font-weight: 700; font-size: 16px; }
 .cf-warn { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--warn-soft); color: var(--warn-text); font-size: 12px; }
@@ -283,8 +286,14 @@ input[type="checkbox"] { width: 20px; height: 20px; padding: 0; flex-shrink: 0; 
 .outlook-sub { display: block; font-size: 12px; color: var(--muted); }
 .badge.neg-badge { color: var(--neg-strong); background: var(--warn-soft); border: 1px solid currentColor; }
 .outlook td.neg { color: var(--neg); }
-.outlook td.neg::before { content: '▼ '; font-size: 10px; }
+.outlook td.neg::before { content: '▼ '; font-size: 11px; }
 .outlook-unit { text-align: right; margin: 0 0 4px; }
+/* 狭い画面では、期間・収入・支出が収まり、差引以降は右の影の先にあるように見せる（支出の数字が途中で切れない） */
+@media (max-width: 480px) {
+  .outlook { min-width: 0; }
+  .outlook tbody th, .outlook tfoot th, .outlook thead th:first-child { min-width: 100px; }
+  .outlook th:nth-child(4), .outlook td:nth-child(4) { padding-left: 64px; }
+}
 .outlook .badge { display: block; margin: 2px 0 0; }
 .outlook td .badge { margin-left: auto; }
 
@@ -321,10 +330,10 @@ input[type="checkbox"] { width: 20px; height: 20px; padding: 0; flex-shrink: 0; 
 .method-account-history li { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
 
 /* 設定画面の項目移動（上に固定。移動先の見出しが隠れないよう scroll-margin を付ける） */
-.settings-nav { position: sticky; top: 0; z-index: 4; display: flex; gap: 8px; margin: 0 -16px; padding: 8px 16px; overflow-x: auto; background: var(--bg); border-bottom: 1px solid var(--border); scrollbar-width: none; }
+.settings-nav { position: sticky; top: 0; z-index: 4; display: flex; gap: 8px; margin: 0 -16px; padding: calc(8px + env(safe-area-inset-top, 0px)) 16px 8px; overflow-x: auto; background: var(--bg); border-bottom: 1px solid var(--border); scrollbar-width: none; }
 .settings-nav::-webkit-scrollbar { display: none; }
 .settings-nav .chip { flex-shrink: 0; white-space: nowrap; }
-.settings [id^='set-'] { scroll-margin-top: 64px; }
+.settings [id^='set-'] { scroll-margin-top: calc(72px + env(safe-area-inset-top, 0px)); }
 
 /* キーボード操作・タップの反応 */
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }

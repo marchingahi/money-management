@@ -446,7 +446,7 @@ export function SettingsView({ data }: { data: AppData }) {
             先取り貯金（月額）
             <NumInput value={settings.savings} onCommit={(v) => repo.update('settings', 'main', { savings: v })} />
           </label>
-          <label>
+          <label className="wide">
             今サイクルの予算に使う手取り
             <select
               value={settings.budgetIncome ?? 'next'}
@@ -458,7 +458,7 @@ export function SettingsView({ data }: { data: AppData }) {
               <option value="current">今回の給料（現金払いが中心）</option>
             </select>
           </label>
-          <label>
+          <label className="wide">
             給料ごとの残りの初期表示
             <select
               value={settings.cashflowInitial ?? 'current'}

@@ -27,7 +27,7 @@ export function OutlookCard({ data, today }: { data: AppData; today: string }) {
           {totals.extra > 0 && ` + 賞与・臨時収入 ${yen(totals.extra)}`}）
         </span>
       </p>
-      <p className="muted small outlook-unit">単位: 円 ／ 表は横にスクロールできます（左端の期間は固定）</p>
+      <p className="muted small outlook-unit">単位: 円／横スクロール可</p>
       <div className="outlook-scroll">
         <table className="outlook">
           <thead>

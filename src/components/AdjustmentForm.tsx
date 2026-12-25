@@ -4,6 +4,8 @@ import { expectedBalanceOn, type Ledger } from '../lib/ledger'
 import type { Adjustment } from '../lib/types'
 import { repo } from '../repo'
 import { yen } from '../useData'
+import { useDemo } from '../demoMode'
+import { DemoNote } from './DemoNote'
 
 interface Props {
   ledger: Ledger
@@ -26,6 +28,7 @@ const parseSigned = (text: string): number | null => {
  * 金額で調整する: 増やす・減らす金額を直接入れる。
  */
 export function AdjustmentForm({ ledger, initial, onClose }: Props) {
+  const demo = useDemo()
   const { account } = ledger
   const editing = initial.id != null
   const [mode, setMode] = useState<Mode>(editing ? 'amount' : 'actual')
@@ -153,8 +156,9 @@ export function AdjustmentForm({ ledger, initial, onClose }: Props) {
           </p>
         )}
 
+        <DemoNote />
         <div className="sheet-actions">
-          {editing && (
+          {editing && !demo && (
             <button className="btn danger" onClick={remove}>
               削除
             </button>

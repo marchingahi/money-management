@@ -5,6 +5,8 @@ import { formatMD, todayYMD } from '../lib/dates'
 import { recognizeReceipt } from '../lib/receiptOcr'
 import { CATEGORIES, FIXED_CATEGORY, type Transaction } from '../lib/types'
 import type { AppData } from '../useData'
+import { useDemo } from '../demoMode'
+import { DemoNote } from './DemoNote'
 
 const LAST_METHOD_KEY = 'lastMethodId'
 
@@ -24,6 +26,7 @@ interface Props {
 }
 
 export function EntryForm({ data, initial, onClose }: Props) {
+  const demo = useDemo()
   const editing = initial?.id != null
   const lastMethod = loadLastMethod()
   const defaultMethod =
@@ -249,8 +252,9 @@ export function EntryForm({ data, initial, onClose }: Props) {
           </label>
         </div>
 
+        <DemoNote />
         <div className="sheet-actions">
-          {editing && (
+          {editing && !demo && (
             <button className="btn danger" onClick={remove}>
               削除
             </button>

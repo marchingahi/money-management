@@ -4,6 +4,8 @@ import type { PaymentMethod, PlannedExpense } from '../lib/types'
 import { db } from '../db'
 import { repo } from '../repo'
 import { yen } from '../useData'
+import { useDemo } from '../demoMode'
+import { DemoNote } from './DemoNote'
 
 interface Props {
   methods: (PaymentMethod & { id: string })[]
@@ -14,6 +16,7 @@ interface Props {
 
 /** 予定の出費の登録・編集。確保するサイクル数と 1 回あたりの額をその場で見せる */
 export function PlannedForm({ methods, startDay, initial, onClose }: Props) {
+  const demo = useDemo()
   const editing = initial.id != null
   const [name, setName] = useState(initial.name ?? '')
   const [amount, setAmount] = useState(initial.amount ? String(initial.amount) : '')
@@ -120,8 +123,9 @@ export function PlannedForm({ methods, startDay, initial, onClose }: Props) {
           <input value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="任意" />
         </label>
 
+        <DemoNote />
         <div className="sheet-actions">
-          {editing && (
+          {editing && !demo && (
             <button className="btn danger" onClick={remove}>
               削除
             </button>

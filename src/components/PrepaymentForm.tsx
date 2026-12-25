@@ -3,6 +3,8 @@ import { todayYMD } from '../lib/dates'
 import type { Account, Prepayment } from '../lib/types'
 import { repo } from '../repo'
 import { yen } from '../useData'
+import { useDemo } from '../demoMode'
+import { DemoNote } from './DemoNote'
 
 export interface BillInfo {
   /** 請求を区別するキー（`outflowKey`） */
@@ -28,6 +30,7 @@ interface Props {
  * 登録した額の分は、引落日の口座からの引落がなくなる。支払い元に口座を選ぶと、支払った日にその口座から出金する。
  */
 export function PrepaymentForm({ accounts, bill, initial, onClose }: Props) {
+  const demo = useDemo()
   const editing = initial != null
   const remaining = Math.max(bill.amount - bill.paidOthers, 0)
   const [amount, setAmount] = useState(String(initial?.amount ?? remaining))
@@ -131,8 +134,9 @@ export function PrepaymentForm({ accounts, bill, initial, onClose }: Props) {
           <input value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="例: ATMで入金（任意）" />
         </label>
 
+        <DemoNote />
         <div className="sheet-actions">
-          {editing && (
+          {editing && !demo && (
             <button className="btn danger" onClick={remove}>
               削除
             </button>

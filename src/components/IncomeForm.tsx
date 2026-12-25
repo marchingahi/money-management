@@ -4,6 +4,8 @@ import { repo } from '../repo'
 import type { IncomeStatus } from '../lib/budget'
 import { formatMD, type Cycle } from '../lib/dates'
 import { yen } from '../useData'
+import { useDemo } from '../demoMode'
+import { DemoNote } from './DemoNote'
 
 interface Props {
   status: IncomeStatus
@@ -13,6 +15,7 @@ interface Props {
 
 /** サイクルごとの実際の手取り額を入力する */
 export function IncomeForm({ status, cycle, onClose }: Props) {
+  const demo = useDemo()
   const { member, estimate, actual } = status
   const [amount, setAmount] = useState(String(actual ?? estimate))
   const value = Number(amount || 0)
@@ -65,8 +68,9 @@ export function IncomeForm({ status, cycle, onClose }: Props) {
         </label>
         <p className="hint">見込み {yen(estimate)}（設定の値から計算）</p>
 
+        <DemoNote />
         <div className="sheet-actions">
-          {actual != null && (
+          {!demo && actual != null && (
             <button className="btn" onClick={clear}>
               見込みに戻す
             </button>

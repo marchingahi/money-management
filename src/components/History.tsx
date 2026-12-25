@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { billingOf } from '../lib/billing'
+import { resolveDates } from '../lib/resolveDates'
 import { inCycle } from '../lib/budget'
 import { cycleOf, cycleRule, formatMD, shiftCycle, todayYMD } from '../lib/dates'
 import { countByMethod, diffLabel, monthText, paymentMonthMismatches } from '../lib/paymentMonthCheck'
@@ -44,7 +44,7 @@ export function History({ data, onEdit }: Props) {
     const today = todayYMD()
     const upcoming = txs.filter((t) => {
       const method = methods.find((m) => m.id === t.methodId)
-      return method?.kind === 'credit' && billingOf(t.date, method, t.paymentMonth).paymentDate >= today
+      return method?.kind === 'credit' && resolveDates(t.date, method, { paymentMonth: t.paymentMonth }).paymentDate >= today
     })
     const warning = upcoming.length
       ? `⚠ 引落日が今日以降のクレジット払い${upcoming.length}件（${yen(upcoming.reduce((sum, t) => sum + t.amount, 0))}）が含まれています。` +
@@ -176,7 +176,7 @@ export function History({ data, onEdit }: Props) {
             <ul className="list">
               {list.map((t) => {
                 const method = methods.find((m) => m.id === t.methodId)
-                const billing = method?.kind === 'credit' ? billingOf(t.date, method, t.paymentMonth) : undefined
+                const billing = method?.kind === 'credit' ? resolveDates(t.date, method, { paymentMonth: t.paymentMonth }) : undefined
                 return (
                   <li key={t.id} className="clickable" onClick={() => onEdit(t)}>
                     <span className="grow">

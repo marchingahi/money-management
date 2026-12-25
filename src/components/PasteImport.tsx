@@ -42,6 +42,8 @@ const EXPECTED_CARD: Partial<Record<PasteFormat, { label: string; test: RegExp }
   smbc: { label: '三井住友カード（Olive）', test: /olive|オリーブ|三井住友|smbc|visa|ビザ/i },
   // JCBカードW と JALカードは同じ形式。どちらを選んでいても注意は出さない（PayPay・Olive など別のカードのときだけ出す）
   aeon: { label: 'イオンカード', test: /aeon|イオン/i },
+  epos: { label: 'エポスカード', test: /epos|エポス/i },
+  lumine: { label: 'ルミネカード', test: /lumine|ルミネ/i },
   jcb: { label: 'JCBカードW／JALカード', test: /jcb|jal|ジャル/i },
 }
 const FORMAT_LABEL: Record<PasteFormat, string> = {
@@ -49,6 +51,8 @@ const FORMAT_LABEL: Record<PasteFormat, string> = {
   smbc: '三井住友カード形式',
   jcb: 'JCB／JALカード形式（利用日・店名・支払区分・金額の4行1組）',
   aeon: 'イオンカード形式（店名・利用日・金額・支払回数・利用者の5行1組）',
+  epos: 'エポスカード形式',
+  lumine: 'ルミネカード形式',
 }
 
 const monthLabel = (ym: string) => `${ym.slice(0, 4)}年${Number(ym.slice(5))}月`
@@ -205,7 +209,7 @@ export function PasteImport({ data }: Props) {
       {!parsed && (
         <>
           <p className="muted small">
-            カード会社の Web 会員メニューの利用明細をコピーして、下の欄に貼り付けてください。「店名・利用日（2026年12月22日）・金額（200円）」の3行1組で読み取り、貼り付けると自動で確認画面に進みます（PayPayカード・三井住友カード・JCB／JALカード・イオンカードの明細形式は自動で判定します）。貼り付けた文章そのものは保存しません。
+            カード会社の Web 会員メニューの利用明細をコピーして、下の欄に貼り付けてください。貼り付けると、形式を自動で判定して読み取り、確認画面に進みます（PayPayカード・三井住友カード・JCB／JALカード・イオンカード・エポスカード・ルミネカードの明細形式は自動で判定します）。貼り付けた文章そのものは保存しません。
           </p>
           {methods.length === 0 && <p className="error">支払い方法がありません。設定で追加してください。</p>}
           <label className="field">
@@ -405,12 +409,30 @@ export function PasteImport({ data }: Props) {
                       {refund && <span className="badge neg-badge">返金・マイナス</span>}
                       {isOtherCard(d.card) && <span className="badge est">{parsed.format === 'aeon' ? '利用者' : 'カード'}: {d.card}</span>}
                       {isInstallment(d.payType) && <span className="badge est">{d.payType}</span>}
+                      {d.cancelDate && <span className="badge neg-badge">取消日: {formatMD(d.cancelDate).replace(/\(.\)$/, '')}</span>}
+                      {d.beforeDiscount != null && amount != null && (
+                        <span className="badge est">
+                          割引前 {yen(d.beforeDiscount)} → 割引後 {yen(amount)}
+                        </span>
+                      )}
+                      {d.overseas && <span className="badge est">海外利用: {d.overseas}</span>}
                     </span>
                   </div>
 
                   {d.caution && (
                     <p className="cf-warn paste-caution">
                       「{d.payType}」です。分割・リボなどは、ご利用金額とその月の請求額が同じとは限りません。月額には変換せず、ご利用金額のまま入っています。内容を確認して、必要なら金額を直してから取り込んでください（初期状態では取り込みません）。
+                    </p>
+                  )}
+
+                  {d.detail && (
+                    <p className="muted small paste-detail">
+                      ご利用内容: {d.detail}
+                      {!d.store.includes(d.detail) && (
+                        <button className="link-btn" onClick={() => patch(d.id, { store: `${d.store}（${d.detail}）` })}>
+                          メモに追加
+                        </button>
+                      )}
                     </p>
                   )}
 

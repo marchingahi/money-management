@@ -11,7 +11,8 @@ import { FIXED_CATEGORY, type PaymentMethod, type Transaction, type YMD } from '
  *   200円
  *
  * 三井住友カード（Olive）の Web 明細（タブ区切りの表）と、JCB カード W の明細（日付・店名・支払区分・金額の 4 行 1 組）も、
- * イオンカードの明細（店名・利用日・金額・支払回数・利用者の 5 行 1 組）も、同じ貼り付け欄で自動判定して読み取る。
+ * イオンカードの明細（店名・利用日・金額・支払回数・利用者の 5 行 1 組）、エポスカードの明細（タブ区切り）、
+ * ルミネカードの明細（見出し・日付・金額が途中で改行されるタブ区切り）も、同じ貼り付け欄で自動判定して読み取る。
  *
  * 貼り付けたテキストそのものは保存しない。ここでは解析と、取り込み内容の組み立てだけを行う。
  */
@@ -33,9 +34,17 @@ export interface PasteRow {
   card?: string
   /** 支払区分（三井住友・JCB: 1回払い・分割・リボなど / イオン: 支払回数の「1回」など） */
   payType?: string
+  /** エポスカード: 取消日（備考「お取消日」の次の行の日付）。利用日は上書きしない */
+  cancelDate?: YMD
+  /** エポスカード: 「ご利用内容」（「－」以外に意味のある内容があるとき） */
+  detail?: string
+  /** ルミネカード: 割引前の額（割引後額と違うときだけ。取り込む金額は割引後額） */
+  beforeDiscount?: number
+  /** ルミネカード: 海外利用の内容（海外利用・現地通貨額・通貨略称・換算レートの列に値があるとき） */
+  overseas?: string
 }
 
-export type PasteFormat = 'paypay' | 'smbc' | 'jcb' | 'aeon'
+export type PasteFormat = 'paypay' | 'smbc' | 'jcb' | 'aeon' | 'epos' | 'lumine'
 
 export interface PasteParse {
   /** 自動判定した形式（PayPay カード: 3 行 1 組 / 三井住友カード: タブ区切りの表 / JCB・JAL: 4 行 1 組 / イオンカード: 5 行 1 組） */
@@ -119,6 +128,47 @@ const SMBC_MONTH = /^(\d{2})\/(\d{2})$/
 const JCB_DATE = /^(\d{4})\/(\d{1,2})\/(\d{1,2})(?:\((.*)\))?$/
 const JCB_HEADER_WORDS = new Set(['ご利用日', 'ご利用先など', '支払区分', 'ご利用金額'])
 
+/** 解析できなかった行に出す文字から、カード番号（マスクされたものも含む）を取り除く */
+const CARD_NUMBER = /[\d*＊]{4}[-－ー][\d*＊]{4}[-－ー][\d*＊]{4}[-－ー][\d*＊]{4}/g
+export const redactCard = (s: string) => s.replace(CARD_NUMBER, '（カード番号）')
+
+const EPOS_DATE = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/
+const EPOS_HEADER_WORDS = ['ご利用年月日', 'ご利用場所', 'ご利用内容', 'ご利用金額', '備考', 'リボ変更']
+const dashOnly = (s: string) => ['', '-'].includes(squash(s))
+
+function eposDate(s: string): YMD | undefined {
+  const m = squash(s).match(EPOS_DATE)
+  if (!m) return undefined
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  if (mo < 1 || mo > 12 || d < 1 || d > new Date(y, mo, 0).getDate()) return undefined
+  return `${y}-${pad(mo)}-${pad(d)}`
+}
+
+/** エポスカードの明細行（日付・場所・…・「金額円」のタブ区切り）。金額の列の位置は決め打ちせず、「円」で終わる最初の列を使う */
+function eposRow(raw: string): { cells: string[]; amountIdx: number } | null {
+  const cells = raw.split('\t')
+  if (cells.length < 4 || !EPOS_DATE.test(squash(cells[0]))) return null
+  for (let k = 2; k < cells.length; k++) if (AMOUNT.test(squash(cells[k]))) return { cells, amountIdx: k }
+  return null
+}
+
+/** ルミネカードの見出しに出てくる言葉（途中で改行されても、各行がこれだけで出来ているので無視できる） */
+const LUMINE_HEADER_WORDS = new Set(
+  ['ご利用', '年月日', 'カード番号', 'ご利用箇所', 'ご利用額', '（割引後額）', '割引後額', '海外利用', '支払方法（回数）', '支払方法', '変更', '現地', '通貨額', '現地通貨額', '通貨', '略称', '通貨略称', '換算', 'レート', '換算レート'].map((w) => squash(w)),
+)
+const LUMINE_CARD = /^[*＊\d][*＊\d-]{6,}$/
+const LUMINE_PAY = /ショッピング|回払い|リボ|キャッシング|分割|一括|ボーナス/
+
+function looksLikeLumine(lines: string[]): boolean {
+  if (lines.some((l) => /ご利用箇所|割引後額|支払方法\(回数\)/.test(l))) return true
+  return lines.some((l, i) => /^\d{4}$/.test(squash(l)) && i + 1 < lines.length && /^\s*\d{1,2}\/\d{1,2}\t[*＊\d-]{8,}\t/.test(lines[i + 1]))
+}
+
+function looksLikeEpos(lines: string[]): boolean {
+  if (lines.some((l) => l.includes('ご利用年月日') && l.includes('ご利用場所'))) return true
+  return lines.some((l) => eposRow(l) != null)
+}
+
 /** イオンカードの支払回数の行（1回・3回・一括・リボなど） */
 const AEON_COUNT = /^(\d+回(払い)?|一括(払い)?|リボ(払い)?|分割(払い)?|ボーナス(払い)?)$/
 
@@ -132,11 +182,15 @@ function looksLikeAeon(text: string): boolean {
 }
 
 /**
- * 形式の自動判定。先頭が yy/mm/dd でタブ区切りの行があれば三井住友カード、
+ * 形式の自動判定。エポス（見出し、または「yyyy/m/d・場所・…・金額円」のタブ区切り）・ルミネ（見出し、または年だけの行の次に mm/dd・マスクされたカード番号・店名）を先に判定し、
+ * 先頭が yy/mm/dd でタブ区切りの行があれば三井住友カード、
  * yyyy/mm/dd だけの行があれば JCB／JAL、金額の次の行が支払回数（1回など）ならイオンカード、どれも無ければ PayPay カード（3 行 1 組）とみなす。
  */
 export function detectFormat(text: string): PasteFormat {
   const lines = text.split(/\r\n|\r|\n/).map((l) => l.normalize('NFKC'))
+  // エポスカードは、取消明細の備考の次の行が日付だけになることがあり、JCB／JAL と見分けがつかないので、先に判定する
+  if (looksLikeEpos(lines)) return 'epos'
+  if (looksLikeLumine(lines)) return 'lumine'
   if (lines.some((l) => /^\s*\d{2}\/\d{2}\/\d{2}\t/.test(l))) return 'smbc'
   if (lines.some((l) => JCB_DATE.test(squash(l)))) return 'jcb'
   if (looksLikeAeon(text)) return 'aeon'
@@ -285,8 +339,125 @@ function parseAeon(text: string): PasteParse {
   return { format: 'aeon', rows, unparsed, newestFirst }
 }
 
+function parseEpos(text: string): PasteParse {
+  const rows: PasteRow[] = []
+  const unparsed: PasteParse['unparsed'] = []
+  const lines = text.split(/\r\n|\r|\n/).map((raw, i) => ({ line: i + 1, raw })).filter((l) => l.raw.trim() !== '')
+  const fail = (l: { line: number; raw: string }) => unparsed.push({ line: l.line, text: redactCard(l.raw.replace(/\t+/g, ' ').trim()) })
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]
+    const cells = l.raw.split('\t')
+    if (EPOS_HEADER_WORDS.filter((w) => l.raw.includes(w)).length >= 2 && eposRow(l.raw) == null) continue
+    const parsed = eposRow(l.raw)
+    const date = parsed ? eposDate(cells[0]) : undefined
+    if (!parsed || !date) {
+      fail(l)
+      continue
+    }
+    const { amountIdx } = parsed
+    const amount = parseAmountText(cells[amountIdx])
+    // ご利用場所（末尾の全角空白は取り除く）。店名自体は明細どおり
+    const place = cells[1].replace(/[\s\u3000]+$/g, '').trim()
+    if (amount == null || place === '') {
+      fail(l)
+      continue
+    }
+    // ご利用内容: 場所と金額の間の空でない列。「－」は無視する
+    const detail = cells.slice(2, amountIdx).map((c) => c.trim()).filter((c) => !dashOnly(c)).join(' ')
+    const remark = (cells[amountIdx + 1] ?? '').trim()
+    const rivo = (cells[amountIdx + 2] ?? '').trim()
+    const cancelled = remark.includes('取消')
+    // 取消日: 同じ行の後ろの列、または備考が改行されて次の行が日付だけのとき、その日付
+    let cancelDate: YMD | undefined
+    if (cancelled) {
+      for (const c of cells.slice(amountIdx + 1)) cancelDate = cancelDate ?? eposDate(c)
+      const next = lines[i + 1]
+      if (!cancelDate && next && next.raw.split('\t').length === 1 && eposDate(next.raw)) {
+        cancelDate = eposDate(next.raw)
+        i++
+      }
+    }
+    const note = cancelled ? '取消' : ''
+    const installmentDetail = /リボ|分割|キャッシング/.test(detail)
+    rows.push({
+      line: l.line,
+      store: note ? `${place}（${note}）` : place,
+      baseStore: place,
+      note,
+      date,
+      amount,
+      ...((rivo !== '' || installmentDetail) && { payType: rivo !== '' ? `リボ変更（${rivo}）` : detail }),
+      ...(cancelDate && { cancelDate }),
+      ...(detail && { detail }),
+    })
+  }
+  const newestFirst = rows.length < 2 || rows[0].date >= rows[rows.length - 1].date
+  return { format: 'epos', rows, unparsed, newestFirst }
+}
+
+function parseLumine(text: string): PasteParse {
+  const rows: PasteRow[] = []
+  const unparsed: PasteParse['unparsed'] = []
+  const lines = text.split(/\r\n|\r|\n/).map((raw, i) => ({ line: i + 1, raw })).filter((l) => l.raw.trim() !== '')
+  const used = new Set<number>()
+  const isHeader = (raw: string) => {
+    const words = raw.split('\t').map((c) => squash(c)).filter((c) => c !== '')
+    return words.length > 0 && words.every((w) => LUMINE_HEADER_WORDS.has(w))
+  }
+  for (let i = 0; i + 1 < lines.length; i++) {
+    const y = squash(lines[i].raw)
+    if (!/^\d{4}$/.test(y)) continue
+    const c = lines[i + 1].raw.split('\t')
+    const md = squash(c[0] ?? '').match(/^(\d{1,2})\/(\d{1,2})$/)
+    // カード番号の列は、明細の区切りの確認にだけ使う（保存も表示もしない）
+    if (!md || !LUMINE_CARD.test(squash(c[1] ?? ''))) continue
+    const [year, mo, d] = [Number(y), Number(md[1]), Number(md[2])]
+    const place = (c[2] ?? '').trim()
+    const normal = parseAmountText(c[3] ?? '')
+    if (mo < 1 || mo > 12 || d < 1 || d > new Date(year, mo, 0).getDate() || place === '' || normal == null) continue
+    // 次の行: 括弧内の割引後額・海外利用などの列・支払方法（回数）・「変更」
+    let discounted: number | undefined
+    let payType: string | undefined
+    const extra: string[] = []
+    const second = lines[i + 2]
+    const hasSecond = second != null && /^\s*\(/.test(second.raw.normalize('NFKC'))
+    if (hasSecond) {
+      const s = second.raw.split('\t')
+      const inner = squash(s[0] ?? '').match(/^\((.*)\)$/)
+      discounted = inner ? parseAmountText(inner[1]) : undefined
+      payType = s.slice(1).map((x) => x.trim()).find((x) => LUMINE_PAY.test(squash(x)))
+      const payIdx = payType != null ? s.findIndex((x) => x.trim() === payType) : s.length
+      for (const x of s.slice(1, payIdx)) if (x.trim() !== '') extra.push(x.trim())
+      used.add(i + 2)
+    }
+    // 海外利用の列（値があれば）。ご利用額・割引後額は、決まった位置の列だけを読む
+    const overseas = extra.join(' ')
+    const amount = discounted ?? normal
+    rows.push({
+      line: lines[i].line,
+      store: place,
+      baseStore: place,
+      note: '',
+      date: `${year}-${pad(mo)}-${pad(d)}`,
+      amount,
+      ...(discounted != null && discounted !== normal && { beforeDiscount: normal }),
+      ...(overseas && { overseas }),
+      ...(payType != null && { payType }),
+    })
+    used.add(i).add(i + 1)
+  }
+  lines.forEach((l, i) => {
+    if (used.has(i) || isHeader(l.raw)) return
+    unparsed.push({ line: l.line, text: redactCard(l.raw.replace(/\t+/g, ' ').trim()) })
+  })
+  const newestFirst = rows.length < 2 || rows[0].date >= rows[rows.length - 1].date
+  return { format: 'lumine', rows, unparsed, newestFirst }
+}
+
 export function parseStatement(text: string): PasteParse {
   const format = detectFormat(text)
+  if (format === 'epos') return parseEpos(text)
+  if (format === 'lumine') return parseLumine(text)
   if (format === 'aeon') return parseAeon(text)
   if (format === 'jcb') return parseJcb(text)
   if (format === 'smbc') return parseSmbc(text)
@@ -370,10 +541,15 @@ export interface PasteDraft {
   payType?: string
   /** 分割・リボなどで、ご利用金額とその月の請求額が同じとは限らない（初期状態では取り込まない） */
   caution: boolean
+  /** エポス: 取消日 / 「ご利用内容」 / ルミネ: 割引前の額・海外利用の内容（確認画面の表示用） */
+  cancelDate?: YMD
+  detail?: string
+  beforeDiscount?: number
+  overseas?: string
 }
 
 /** 支払区分が 1回払い 以外（空欄は通常の扱い） */
-export const isInstallment = (payType?: string) => !!payType && !/^1回(払い)?$|^一括/.test(squash(payType))
+export const isInstallment = (payType?: string) => !!payType && !/^(ショッピング)?(1回(払い)?|一括(払い)?)$/.test(squash(payType))
 
 /** ご本人以外のカード（家族カードなど）の明細か */
 export const isOtherCard = (card?: string) => !!card && !/^ご?本人$/.test(squash(card))
@@ -419,6 +595,10 @@ export function buildDrafts(
       ...((r.paymentMonth ?? paymentMonth) && { paymentMonth: r.paymentMonth ?? paymentMonth, initialPaymentMonth: r.paymentMonth ?? paymentMonth }),
       ...(r.card != null && { card: r.card }),
       ...(r.payType != null && { payType: r.payType }),
+      ...(r.cancelDate && { cancelDate: r.cancelDate }),
+      ...(r.detail && { detail: r.detail }),
+      ...(r.beforeDiscount != null && { beforeDiscount: r.beforeDiscount }),
+      ...(r.overseas && { overseas: r.overseas }),
       caution: isInstallment(r.payType),
       // 分割・リボなどは、月ごとの請求額と違うことがあるので、確認して選ぶまで取り込まない
       ...(isInstallment(r.payType) && { include: false }),

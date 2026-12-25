@@ -27,7 +27,7 @@ export function OutlookCard({ data, today }: { data: AppData; today: string }) {
           {totals.extra > 0 && ` + 賞与・臨時収入 ${yen(totals.extra)}`}）
         </span>
       </p>
-      <p className="muted small outlook-unit">単位: 円</p>
+      <p className="muted small outlook-unit">単位: 円 ／ 表は横にスクロールできます（左端の期間は固定）</p>
       <div className="outlook-scroll">
         <table className="outlook">
           <thead>
@@ -44,7 +44,7 @@ export function OutlookCard({ data, today }: { data: AppData; today: string }) {
               <tr key={r.cycle.start} className={i === 0 ? 'now' : ''}>
                 <th scope="row">
                   {md(r.cycle.start)}〜{md(r.cycle.end)}
-                  {i === 0 && <span className="badge ok">今</span>}
+                  {i === 0 && <span className="badge ok">現在</span>}
                 </th>
                 <td>
                   {num(r.income)}

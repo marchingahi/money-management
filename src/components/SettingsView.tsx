@@ -854,7 +854,7 @@ export function SettingsView({ data }: { data: AppData }) {
               <input type="file" accept="application/json" hidden onChange={upload} />
             </label>
             <button className="btn" onClick={() => setImporting(true)}>
-              Excelから取り込み
+              明細を取り込み（Excel・貼り付け）
             </button>
             <button className="btn danger" onClick={resetAll}>
               データを初期化

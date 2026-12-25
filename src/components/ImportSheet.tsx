@@ -5,6 +5,7 @@ import { formatMD, todayYMD } from '../lib/dates'
 import { FIXED_CATEGORY, type Transaction } from '../lib/types'
 import { detectFixedCandidates } from '../lib/fixedDetect'
 import { FixedSuggest } from './FixedSuggest'
+import { PasteImport } from './PasteImport'
 import { guessMethod, parseSheet, planImport, type ParseResult } from '../lib/excelImport'
 import { yen, type AppData } from '../useData'
 
@@ -35,6 +36,7 @@ async function readWorkbook(file: File): Promise<ParseResult> {
 export function ImportSheet({ data, onClose }: Props) {
   // 取り込み先の候補。口座から自動で用意する「口座引落・振込」は含めない（クレジット利用表の支払方法とは別物）
   const importMethods = useMemo(() => data.methods.filter((m) => !m.virtual), [data.methods])
+  const [mode, setMode] = useState<'excel' | 'paste'>('excel')
   const [parsed, setParsed] = useState<ParseResult | null>(null)
   const [mapping, setMapping] = useState<Record<string, string | undefined>>({})
   const [error, setError] = useState('')
@@ -159,13 +161,25 @@ export function ImportSheet({ data, onClose }: Props) {
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Excelから取り込み">
+      <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="明細の取り込み">
         <div className="sheet-head">
-          <h2>Excelから取り込み</h2>
+          <h2>明細の取り込み</h2>
           <button className="icon-btn" onClick={onClose} aria-label="閉じる">
             ✕
           </button>
         </div>
+        <div className="chips import-mode" role="tablist" aria-label="取り込み方法">
+          <button role="tab" aria-selected={mode === 'excel'} className={`chip ${mode === 'excel' ? 'on' : ''}`} onClick={() => setMode('excel')}>
+            Excelファイル
+          </button>
+          <button role="tab" aria-selected={mode === 'paste'} className={`chip ${mode === 'paste' ? 'on' : ''}`} onClick={() => setMode('paste')}>
+            明細を貼り付け
+          </button>
+        </div>
+
+        {mode === 'paste' && <PasteImport data={data} />}
+        {mode === 'excel' && (
+          <>
         <p className="muted small">
           「日付・支払月・支払方法・金額・固定・照合メモ」の列がある表を読み込みます。クレジットの引落月は、ファイルの「支払月」のとおりに取り込みます（支払月が空の行だけ、締め日・支払日から計算します）。同じファイルを何度取り込んでも、取り込み済みの行は重複しません。
         </p>
@@ -312,6 +326,8 @@ export function ImportSheet({ data, onClose }: Props) {
                 </button>
               </div>
             )}
+          </>
+        )}
           </>
         )}
       </div>

@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { setDemo, useDemo } from './demoMode'
 import { buildDemoData } from './lib/demo'
-import { syncBadge } from './lib/uiText'
+import { PENDING_BADGE_DELAY_MS, syncBadge } from './lib/uiText'
 import { useSyncStatus } from './sync/status'
 import { todayYMD } from './lib/dates'
 import { EntryForm } from './components/EntryForm'
@@ -19,10 +19,27 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'settings', label: '設定', icon: '⚙' },
 ]
 
+/** 未送信が途切れず一定時間続いたときだけ true（保存直後の一時的な未送信を無視する） */
+function usePendingLong(pending: number) {
+  const [long, setLong] = useState(false)
+  const has = pending > 0
+  useEffect(() => {
+    if (!has) return
+    const t = setTimeout(() => setLong(true), PENDING_BADGE_DELAY_MS)
+    return () => {
+      clearTimeout(t)
+      setLong(false)
+    }
+  }, [has])
+  return long && has
+}
+
 export default function App() {
   const realData = useData()
   const demo = useDemo()
-  const badge = syncBadge(useSyncStatus(), demo)
+  const sync = useSyncStatus()
+  const pendingLong = usePendingLong(sync.pending)
+  const badge = syncBadge(sync, demo, pendingLong)
   // デモ表示中は、実際のデータを使わず、架空のサンプルデータを表示する
   const data = useMemo(() => (demo ? buildDemoData(todayYMD()) : realData), [demo, realData])
   const [tab, setTab] = useState<Tab>('home')

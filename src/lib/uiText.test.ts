@@ -37,7 +37,14 @@ describe('syncBadge', () => {
   it('エラー・オフライン・未送信で出す', () => {
     expect(syncBadge({ state: 'error', pending: 0 })).toEqual({ kind: 'error', text: '同期エラー' })
     expect(syncBadge({ state: 'offline', pending: 2 })).toEqual({ kind: 'offline', text: 'オフライン・未送信2件' })
-    expect(syncBadge({ state: 'synced', pending: 1 })).toEqual({ kind: 'pending', text: '未送信1件' })
+    expect(syncBadge({ state: 'synced', pending: 1 }, false, true)).toEqual({ kind: 'pending', text: '未送信1件' })
+  })
+  it('保存直後の一時的な未送信（5秒未満）では出さない', () => {
+    expect(syncBadge({ state: 'synced', pending: 1 })).toBeNull()
+    expect(syncBadge({ state: 'syncing', pending: 3 })).toBeNull()
+    expect(syncBadge({ state: 'synced', pending: 0 }, false, true)).toBeNull()
+    // オフライン・エラーはすぐ出す
+    expect(syncBadge({ state: 'offline', pending: 1 })?.kind).toBe('offline')
   })
   it('デモ表示中は出さない', () => {
     expect(syncBadge({ state: 'error', pending: 3 }, true)).toBeNull()

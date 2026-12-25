@@ -218,6 +218,7 @@ function MethodAccountField({
   accountName: (explicit?: string) => string
   onChange: (changes: Partial<PaymentMethod>) => void
 }) {
+  const demo = useDemo()
   const today = todayYMD()
   // 今日の時点で使う口座を表示する（これからの変更日の分は、履歴に出る）
   const current = methodAccountAt(method, today)
@@ -281,9 +282,11 @@ function MethodAccountField({
           {history.map((h) => (
             <li key={h.from}>
               {formatHistoryDate(h.from, today)}以降: {accountName(h.accountId)}
-              <button className="link-btn danger" onClick={() => onChange(removeMethodAccountChange(method, h.from))}>
-                取り消す
-              </button>
+              {!demo && (
+                <button className="link-btn danger" onClick={() => onChange(removeMethodAccountChange(method, h.from))}>
+                  取り消す
+                </button>
+              )}
             </li>
           ))}
         </ul>

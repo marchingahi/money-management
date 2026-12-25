@@ -16,3 +16,4 @@
 | [stage5-report.md](stage5-report.md) | 段階5: 5 タブへの再編 |
 | [stage6-report.md](stage6-report.md) | 段階6: 残高の履歴・請求キー・年初繰越 |
 | [stage7-report.md](stage7-report.md) | 段階7: 整理・README・文書 |
+| [recon-report.md](recon-report.md) | 段階7のあと: ○月払い別集計（PR #45）を現在の構成へ移し直し |

@@ -7,8 +7,10 @@ import { buildAnnualPlan } from '../annualPlan'
 import { billingOf, defaultPaymentMonth } from '../testSupport'
 import { debitAmount, isSettled, outflowKey } from '../budget'
 import { outflowKeyOf } from '../resolveDates'
+import { actualLines, estimateLines, reconLines, summarizeRecon, linesFor } from '../billingRecon'
 import { buildCore } from '../core'
 import { assemble, eventsOf, snapshot } from './harness'
+import { buildDemoData } from '../demo'
 import { ALL_SCENARIOS, TODAY, s1, s2, s5, s7 } from './scenarios'
 import type { AppData } from '../../useData'
 
@@ -77,7 +79,7 @@ eachScenario('%s', (_n, build) => {
   })
 })
 
-describe('I5 引落月: 名目の支払月（○月払い）と実際の引落日の月が食い違う明細', () => {
+describe('I5-1 ○月払い: 名目の月と実際の引落日の月が食い違う明細', () => {
   const mismatches = (data: AppData) =>
     data.transactions.flatMap((t) => {
       const m = data.methods.find((x) => x.id === t.methodId)!
@@ -136,5 +138,36 @@ describe('I7 年間計画: 今回〜次々回の行の収入と、カード・�
       const creditFixedPlanned = cf.cards.flatMap((o) => o.items).filter((i) => i.kind === 'fixed' || i.kind === 'planned').reduce((s, i) => s + i.amount, 0)
       expect(row.cardKnown + creditFixedPlanned).toBe(credit)
     })
+  })
+})
+
+describe('I5-2 ○月払い別集計の合計と、請求（出金）の合計の関係', () => {
+  const demo = buildDemoData(TODAY)
+  it.each([...ALL_SCENARIOS.map(([n, b]) => [n, b()] as [string, AppData]), ['demo', demo] as [string, AppData]])('%s', (_n, data) => {
+    const core = buildCore(data, TODAY)
+    const lines = reconLines(data.transactions, data.methods, core.flows)
+    const credit = core.flows.filter((o) => o.method.kind === 'credit')
+    const keys = new Set([...lines.map((l) => `${l.month}|${l.method.id}`), ...credit.map((o) => `${o.nominalMonth}|${o.method.id}`)])
+    for (const key of keys) {
+      const [month, methodId] = key.split('|')
+      const s = summarizeRecon(linesFor(lines, month, methodId))
+      const bills = credit.filter((o) => o.nominalMonth === month && o.method.id === methodId)
+      // 実際の明細 + 見込み = その○月払いの請求（出金）の合計（口座指定の請求が複数あっても、○月払いでまとめて同じ）
+      expect(s.withEstimate, key).toBe(bills.reduce((t, o) => t + o.amount, 0))
+      // 実際の明細だけ = 請求の中身のうち、見込みでないものの合計
+      expect(s.actual.total, key).toBe(bills.flatMap((o) => o.items).filter((i) => !i.estimate).reduce((t, i) => t + i.amount, 0))
+    }
+    // 全体: 実際の明細の合計 = クレジットの明細の合計、見込みの合計 = 見込みの中身の合計
+    expect(actualLines(data.transactions, data.methods).reduce((t, l) => t + l.amount, 0)).toBe(
+      data.transactions.filter((t) => data.methods.find((m) => m.id === t.methodId)?.kind === 'credit').reduce((t, x) => t + x.amount, 0),
+    )
+    expect(estimateLines(core.flows).reduce((t, l) => t + l.amount, 0)).toBe(credit.flatMap((o) => o.items).filter((i) => i.estimate).reduce((t, i) => t + i.amount, 0))
+  })
+
+  it('請求額を保存して、集計の合計と同じなら差額は 0（見込みは含めない）', () => {
+    const d = ALL_SCENARIOS[3][1]() // S4
+    const core = buildCore(d, TODAY)
+    const s = summarizeRecon(linesFor(reconLines(d.transactions, d.methods, core.flows), '2026-12', 'x'))
+    expect(s.actual.total - 30300).toBe(0)
   })
 })

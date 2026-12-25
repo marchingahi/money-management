@@ -1,21 +1,20 @@
 import { useState } from 'react'
+import type { Outflow } from '../lib/budget'
 import { buildCore } from '../lib/core'
 import { formatMD, todayYMD } from '../lib/dates'
 import { futurePayments } from '../lib/homeSummary'
 import type { Transaction, Transfer } from '../lib/types'
 import { yen, type AppData } from '../useData'
 import { BillingList } from './BillingList'
+import { BillingRecon } from './BillingRecon'
 import { CardTimingCard } from './CardTimingCard'
 import { CashflowCard } from './CashflowCard'
 import { Collapsible } from './Collapsible'
 import { TransferForm } from './TransferForm'
 
-/**
- * 支払いタブの置き場所: 後で「支払月別集計（○月払いごとの請求額との突合）」を入れる場所（PR #45）。
- * 段階5では、何も表示しない。入れるときは、この関数が返す内容を差し替えるだけでよい。
- */
-function ReconSlot(_props: { data: AppData }) {
-  return null
+/** 支払いタブの置き場所: ○月払い別集計（請求額との突合）。日付解決・出金は共通コアのものを使う */
+function ReconSlot({ data, flows, onEdit }: { data: AppData; flows: Outflow[]; onEdit: (tx: Transaction) => void }) {
+  return <BillingRecon data={data} flows={flows} onEdit={onEdit} />
 }
 
 /** 支払いタブ: 要振替・引落予定・カードごとの支払い・給料ごとの残り（口座・事前支払い・振替）・カードタイミング */
@@ -118,7 +117,7 @@ export function PaymentsView({ data, onEntry }: { data: AppData; onEntry: (initi
       {/* 詳細: カードタイミング */}
       <CardTimingCard data={data} today={today} cycle={core.cycle} />
 
-      <ReconSlot data={data} />
+      <ReconSlot data={data} flows={core.flows} onEdit={(tx) => onEntry(tx)} />
       {editingTransfer && <TransferForm accounts={accounts} initial={editingTransfer} onClose={() => setEditingTransfer(null)} />}
     </div>
   )

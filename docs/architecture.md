@@ -51,11 +51,11 @@ AppData（IndexedDB。任意で Firestore に同期）
 |---|---|
 | ホーム | `Home`（`HomeKeyNumbers` の 3 数字・予算の残り・直近の予定） |
 | 明細 | `History`（検索・点検・取り込み） |
-| 支払い | `PaymentsView`（要振替・`BillingList`・カードごと・`CashflowCard`・`CardTimingCard`・`ReconSlot`） |
+| 支払い | `PaymentsView`（要振替・`BillingList`・カードごと・`CashflowCard`・`CardTimingCard`・`ReconSlot`＝`BillingRecon`） |
 | 計画 | `PlanView`（`AnnualPlanView` + `OutlookCard`・`FixedList` + `FixedCostsSection`・`PlannedCard`） |
 | 設定 | `SettingsView`（`RulesSection`・`SyncSection`・`BulkDelete`・`PrepaymentMigrationNote`） |
 
-`ReconSlot`（支払いタブ）は、支払月別集計（○月払いごとの請求額との突合）を入れる場所で、いまは何も表示しない。
+`ReconSlot`（支払いタブ）に、○月払い別集計（請求額との突合。`BillingRecon`・`src/lib/billingRecon.ts`）が入る。○月払いは `resolveDates` の名目の月、見込み（固定費の見込みなど）は共通コアの出金（`core.flows`）から取り、実際の明細と分けて数える。
 
 ## 5. テスト
 

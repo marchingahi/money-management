@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { basisText, buildAnnualPlan, overrideKey, type CardCell, type PlanItem, type PlanRow, type RowKind } from '../lib/annualPlan'
+import { isBonusEstimate } from '../lib/bonus'
 import { formatMD, todayYMD } from '../lib/dates'
 import { repo } from '../repo'
 import { useDemo } from '../demoMode'
@@ -223,6 +224,8 @@ export function AnnualPlanView({ data }: { data: AppData }) {
         </p>
       </section>
 
+      <IncomeBreakdown rows={plan.rows} members={data.members} />
+
       <section className="card">
         <h2>カード支払予測</h2>
         <p className="muted small plan-unit">単位: 円／セルをタップすると、根拠を見たり、予測合計を手入力で上書きしたりできます。</p>
@@ -396,7 +399,7 @@ function DetailSheet({ row, onClose }: { row: PlanRow; onClose: () => void }) {
           {row.cashflow.incomes.map((i) => (
             <div className="sub" key={i.member.id}>
               <dt>
-                {i.member.name}の給料{i.actual == null && '（見込み）'}
+                {i.member.name}の給料{i.actual == null ? '（見込み）' : i.source === 'payslip' ? '（給与明細）' : '（実績）'}
               </dt>
               <dd>{yen(i.amount)}</dd>
             </div>
@@ -405,6 +408,7 @@ function DetailSheet({ row, onClose }: { row: PlanRow; onClose: () => void }) {
             <div className="sub" key={e.id ?? `${e.date}-${e.memo}`}>
               <dt>
                 {md(e.date)} {e.memo || '賞与・臨時収入'}
+                {isBonusEstimate(e) && '（見込み）'}
               </dt>
               <dd>{yen(e.amount)}</dd>
             </div>
@@ -576,5 +580,64 @@ function CellSheet({
         </div>
       </div>
     </div>
+  )
+}
+
+/** 収入の内訳: 対象者ごとの、実績（手入力・給与明細）と見込みの年間合計。賞与も、実額と見込みに分ける */
+function IncomeBreakdown({ rows, members }: { rows: PlanRow[]; members: AppData['members'] }) {
+  const lines = members.map((m) => {
+    let actual = 0
+    let estimate = 0
+    let slip = 0
+    for (const r of rows) {
+      const i = r.cashflow.incomes.find((x) => x.member.id === m.id)
+      if (!i) continue
+      if (i.actual != null) {
+        actual += i.amount
+        if (i.source === 'payslip') slip += i.amount
+      } else estimate += i.amount
+      for (const e of r.cashflow.extras) {
+        if (!e.bonusKey || !(e.bonusKey.startsWith(`bonus:${m.id}:`) || e.memo.startsWith(m.name))) continue
+        if (isBonusEstimate(e)) estimate += e.amount
+        else {
+          actual += e.amount
+          if (e.id?.startsWith('payslip:')) slip += e.amount
+        }
+      }
+    }
+    return { m, actual, estimate, slip }
+  })
+  const other = rows.reduce((s, r) => s + r.cashflow.extras.filter((e) => !e.bonusKey).reduce((t, e) => t + e.amount, 0), 0)
+  if (lines.every((l) => l.actual === 0 && l.estimate === 0)) return null
+  return (
+    <section className="card">
+      <h2>収入の内訳（実績と見込み）</h2>
+      <p className="muted small plan-unit">給与・賞与を対象者ごとに分けた年間合計です。給与明細を登録した月は、その差引支給額を実績として数え、見込みには含めません。</p>
+      <div className="plan-scroll">
+        <table className="plan-table">
+          <thead>
+            <tr>
+              <th>対象者</th>
+              <th>実績</th>
+              <th>うち給与明細</th>
+              <th>見込み</th>
+              <th>合計</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l) => (
+              <tr key={l.m.id}>
+                <th scope="row">{l.m.name}</th>
+                <td>{num(l.actual)}</td>
+                <td>{num(l.slip)}</td>
+                <td>{num(l.estimate)}</td>
+                <td>{num(l.actual + l.estimate)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {other !== 0 && <p className="muted small">このほか、賞与以外の臨時収入 {yen(other)} があります。</p>}
+    </section>
   )
 }

@@ -60,13 +60,17 @@ export function Home({ data }: Props) {
                   <dt>
                     {i.member.name}（{dayLabel(i.member.payday)}）
                     <span className={`badge ${i.actual != null ? 'ok' : 'est'}`}>
-                      {i.actual != null ? '実額' : '見込み'}
+                      {i.actual != null ? (i.source === 'payslip' ? '給与明細' : '実額') : '見込み'}
                     </span>
                   </dt>
                   <dd>
-                    <button className="link-btn" onClick={() => setEditingIncome(i)}>
-                      {yen(i.amount)} ✎
-                    </button>
+                    {i.source === 'payslip' ? (
+                      <span>{yen(i.amount)}</span>
+                    ) : (
+                      <button className="link-btn" onClick={() => setEditingIncome(i)}>
+                        {yen(i.amount)} ✎
+                      </button>
+                    )}
                   </dd>
                 </div>
               ))}

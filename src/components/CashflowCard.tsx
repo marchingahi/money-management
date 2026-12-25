@@ -267,13 +267,17 @@ export function CashflowCard({ data, core, onEditTx }: Props) {
                 <span>
                   {i.member.name}の手取り
                   {acctTag(key)}
-                  <span className={`badge ${i.actual != null ? 'ok' : 'est'}`}>{i.actual != null ? '実額' : '見込み'}</span>
+                  <span className={`badge ${i.actual != null ? 'ok' : 'est'}`}>{i.actual != null ? (i.source === 'payslip' ? '給与明細' : '実額') : '見込み'}</span>
                   {settled(key) && doneBadge}
                 </span>
               </span>
-              <button className="link-btn amount" onClick={() => setEditingIncome(i)}>
-                {yen(i.amount)} ✎
-              </button>
+              {i.source === 'payslip' ? (
+                <span className="amount">{yen(i.amount)}</span>
+              ) : (
+                <button className="link-btn amount" onClick={() => setEditingIncome(i)}>
+                  {yen(i.amount)} ✎
+                </button>
+              )}
             </li>
           )
         })}
@@ -432,20 +436,21 @@ export function CashflowCard({ data, core, onEditTx }: Props) {
         {cf.extras.map((x) => {
           const done = settled(`extra:${x.id}`)
           const estimate = isBonusEstimate(x)
+          const fromSlip = x.id?.startsWith('payslip:') ?? false
           // 入金先の口座（賞与の見込みで口座が未設定なら、最初の口座）
           const toAccount = accountById.get(x.accountId) ?? accounts[0]
           return (
             <li
               key={x.id}
-              className={`clickable ${done ? 'done' : ''}`}
-              // 賞与の見込み額は、実額を入力する新規の入金として開く
-              onClick={accounts.length > 0 ? () => setEditingExtra(estimate ? { ...x, id: undefined } : x) : undefined}
+              className={`${fromSlip ? '' : 'clickable'} ${done ? 'done' : ''}`}
+              // 賞与の見込み額は、実額を入力する新規の入金として開く。給与明細から作った賞与は、給与明細で直す
+              onClick={accounts.length > 0 && !fromSlip ? () => setEditingExtra(estimate ? { ...x, id: undefined } : x) : undefined}
             >
               <span className="date">{formatMD(x.date)}</span>
               <span className="grow">
                 <span>
                   {x.bonusKey ? x.memo : '臨時収入'}
-                  {x.bonusKey && <span className={`badge ${estimate ? 'est' : 'ok'}`}>{estimate ? '見込み' : '実額'}</span>}
+                  {x.bonusKey && <span className={`badge ${estimate ? 'est' : 'ok'}`}>{estimate ? '見込み' : fromSlip ? '給与明細' : '実額'}</span>}
                   {accounts.length > 1 && toAccount && ` → ${toAccount.name}`}
                   {done && doneBadge}
                 </span>

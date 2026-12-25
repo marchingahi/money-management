@@ -264,7 +264,7 @@ function AccountSelect({
   )
 }
 
-export function SettingsView({ data, onGoto }: { data: AppData; onGoto?: (tab: 'entries' | 'plan') => void }) {
+export function SettingsView({ data, onGoto, onOpenPaySlips }: { data: AppData; onGoto?: (tab: 'entries' | 'plan') => void; onOpenPaySlips?: () => void }) {
   const { settings, members, accounts, fixedCosts, transactions } = data
   // 口座から自動で用意する「口座引落・振込」は、設定には出さない
   const methods = data.methods.filter((m) => !m.virtual)
@@ -496,6 +496,12 @@ export function SettingsView({ data, onGoto }: { data: AppData; onGoto?: (tab: '
         <h2>収入（手取りの見込み）</h2>
         <p className="muted small">
           ここで設定した見込み額で予算を計算します。給与明細や振込額が分かったら、ホームの予算の内訳の金額をタップして実額を入力してください。変動がある場合は少し低めに設定しておくと安全です。
+        </p>
+        <p className="muted small">
+          給与・賞与の明細（支給・控除の内訳）を登録すると、差引支給額をその支給日の収入の実績として、見込みの代わりに数えます。
+          <button type="button" className="link-btn" onClick={() => onOpenPaySlips?.()}>
+            給与明細を開く（{data.paySlips.length}件）
+          </button>
         </p>
         {members.map((m) => (
           <div key={m.id} className="item">

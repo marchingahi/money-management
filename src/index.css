@@ -456,3 +456,19 @@ button:active:not(:disabled) { opacity: 0.8; }
 .plan-note { white-space: normal; text-align: left; min-width: 140px; }
 .plan-toggle { display: block; margin: 2px auto 0; min-height: 32px; font-size: 12px; justify-content: center; }
 .plan-cards td, .plan-cards th { min-width: 92px; }
+
+/* 給与明細 */
+.slip-sheet { max-height: 92vh; overflow-y: auto; }
+.slip-section { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin: 10px 0; min-width: 0; }
+.slip-section legend { font-weight: 700; font-size: 14px; padding: 0 6px; }
+.slip-sub { font-weight: 400; color: var(--muted, inherit); font-size: 13px; }
+.slip-row { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: 6px; align-items: center; margin: 6px 0; padding-bottom: 6px; border-bottom: 1px dashed var(--border); }
+.slip-row .slip-name, .slip-row .slip-amount { width: 100%; min-width: 0; box-sizing: border-box; }
+.slip-row .slip-amount { text-align: right; }
+.slip-inc { display: flex; align-items: center; gap: 4px; font-size: 13px; }
+.slip-ctl { display: flex; gap: 2px; justify-content: flex-end; }
+.slip-total { margin-top: 12px; }
+.warn { color: var(--neg-strong); font-size: 13px; margin: 6px 0; }
+.slip-item { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+.slip-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.slip-item-side { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }

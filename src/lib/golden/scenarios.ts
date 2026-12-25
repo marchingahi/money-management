@@ -44,6 +44,7 @@ export function s1(): AppData {
       { id: 'B', name: '生活費口座', order: 2, balance: 100000, balanceDate: '2026-11-04' },
     ],
     balanceSnapshots: [],
+    paySlips: [],
     transfers: [],
     extraIncomes: [],
     adjustments: [],

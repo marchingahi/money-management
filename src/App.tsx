@@ -8,7 +8,7 @@ import { EntryForm } from './components/EntryForm'
 import { History } from './components/History'
 import { Home } from './components/Home'
 import { PaymentsView } from './components/PaymentsView'
-import { PlanView } from './components/PlanView'
+import { PlanView, type PlanSection } from './components/PlanView'
 import { SettingsView } from './components/SettingsView'
 import type { Transaction } from './lib/types'
 import { useData } from './useData'
@@ -47,6 +47,8 @@ export default function App() {
   // デモ表示中は、実際のデータを使わず、架空のサンプルデータを表示する
   const data = useMemo(() => (demo ? buildDemoData(todayYMD()) : realData), [demo, realData])
   const [tab, setTab] = useState<Tab>('home')
+  // 設定の「収入」から開いたときに、計画タブで最初に出す項目
+  const [planSection, setPlanSection] = useState<PlanSection>('annual')
   const [entry, setEntry] = useState<Partial<Transaction> | null>(null)
 
   if (!data) return <div className="loading">読み込み中…</div>
@@ -78,8 +80,18 @@ export default function App() {
         {tab === 'home' && <Home data={data} onEntry={(initial) => setEntry(initial ?? {})} />}
         {tab === 'entries' && <History data={data} onEdit={setEntry} />}
         {tab === 'payments' && <PaymentsView data={data} onEntry={(initial) => setEntry(initial ?? {})} />}
-        {tab === 'plan' && <PlanView data={data} onEntry={(initial) => setEntry(initial ?? {})} />}
-        {tab === 'settings' && <SettingsView data={data} onGoto={setTab} />}
+        {tab === 'plan' && <PlanView data={data} onEntry={(initial) => setEntry(initial ?? {})} initialSection={planSection} />}
+        {tab === 'settings' && <SettingsView
+            data={data}
+            onGoto={(t) => {
+              setPlanSection('annual')
+              setTab(t)
+            }}
+            onOpenPaySlips={() => {
+              setPlanSection('payslips')
+              setTab('plan')
+            }}
+          />}
       </main>
 
       {tab !== 'settings' && (

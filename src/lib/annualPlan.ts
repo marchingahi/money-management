@@ -3,8 +3,9 @@ import { balanceOn } from './balanceHistory'
 import { cashflowFor, cycleEvents, inCycle, type CycleCashflow, type Outflow } from './budget'
 import { buildFlows } from './core'
 import { cycleInMonth, cycleOf, cycleRule, fromYMD, shiftCycle, toYMD, type Cycle } from './dates'
+import { applyPaySlips } from './paySlip'
 import { paymentDateOfMonth } from './resolveDates'
-import type { PaymentMethod, YMD } from './types'
+import type { ExtraIncome, Income, PaymentMethod, YMD } from './types'
 import type { AppData } from '../useData'
 
 /**
@@ -178,7 +179,7 @@ export function rivoSchedule(method: PaymentMethod): RivoPayment[] {
  * 残高の履歴があり、そこから年初までの入出金イベントを足し引きして求める（履歴の最新＝現在の残高をそのまま使わない）。
  * 口座がない、または 1 つでも年初の近くの履歴がない口座があれば、分からない（手入力）。
  */
-function openingFromBalances(data: AppData, first: Cycle, rule: ReturnType<typeof cycleRule>, flows: Outflow[]): AutoOpening | null {
+function openingFromBalances(data: Omit<AppData, 'incomes' | 'extraIncomes'> & { incomes: Income[]; extraIncomes: ExtraIncome[] }, first: Cycle, rule: ReturnType<typeof cycleRule>, flows: Outflow[]): AutoOpening | null {
   const { accounts, balanceSnapshots, settings, members, incomes, extraIncomes, transfers, adjustments, prepayments } = data
   if (accounts.length === 0) return null
   const date = toYMD(addDays(fromYMD(first.start), -1))
@@ -194,8 +195,11 @@ function openingFromBalances(data: AppData, first: Cycle, rule: ReturnType<typeo
 }
 
 export function buildAnnualPlan(data: AppData, year: number, today: YMD): AnnualPlan {
-  const { settings, members, incomes, methods, extraIncomes } = data
+  const { settings, members, methods } = data
   const rule = cycleRule(settings)
+  // 給与明細がある期間は、その差引支給額を収入の実績にする（見込み・手入力と二重に数えない）
+  const { incomes, extraIncomes } = applyPaySlips(data, rule)
+  const data2 = { ...data, incomes, extraIncomes }
   const current = cycleOf(today, rule)
   const cyclesOfYear = Array.from({ length: 12 }, (_, m0) => ({ m0, cycle: cycleInMonth(year, m0, rule) }))
   const kindOf = (c: Cycle): RowKind => (c.end < today ? 'past' : c.start > today ? 'future' : 'current')
@@ -231,7 +235,7 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
   const overrides = settings.annualPlan?.cardOverrides ?? {}
   // 年の初めの繰越: 手入力があればそれを使う。なければ、年初時点の口座残高が分かるときだけ自動で求める（現在の残高をそのまま使わない）
   const manual = settings.annualPlan?.openings?.[String(year)]
-  const autoOpening = openingFromBalances(data, cyclesOfYear[0].cycle, rule, flows)
+  const autoOpening = openingFromBalances(data2, cyclesOfYear[0].cycle, rule, flows)
   const opening = manual ?? (autoOpening ? { actual: autoOpening.amount, excl: autoOpening.amount } : { actual: 0, excl: 0 })
   const openingSource: AnnualPlan['openingSource'] = manual ? 'manual' : autoOpening ? 'auto' : 'none'
 

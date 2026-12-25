@@ -2,7 +2,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type SyncMeta } from './db'
 import { withAccountMethods } from './lib/accountMethods'
 import { withLatestBalance } from './lib/balanceHistory'
-import type { Account, Adjustment, BalanceSnapshot, ExtraIncome, Prepayment, PlannedExpense, Transfer, FixedCost, Income, Member, PaymentMethod, Settings, Transaction } from './lib/types'
+import type { Account, Adjustment, BalanceSnapshot, ExtraIncome, Prepayment, PlannedExpense, Transfer, FixedCost, Income, Member, PaymentMethod, PaySlip, Settings, Transaction } from './lib/types'
 
 type WithId<T> = T & { id: string }
 
@@ -21,13 +21,15 @@ export interface AppData {
   methods: WithId<PaymentMethod>[]
   fixedCosts: WithId<FixedCost>[]
   transactions: WithId<Transaction>[]
+  /** 給与明細。差引支給額を収入の実績として、資金繰り・年間計画に反映する（lib/paySlip.ts） */
+  paySlips: WithId<PaySlip>[]
 }
 
 const alive = <T extends SyncMeta>(rows: T[]) => rows.filter((r) => !r.deleted)
 
 export function useData(): AppData | undefined {
   return useLiveQuery(async () => {
-    const [settings, members, incomes, accounts, balanceSnapshots, transfers, extraIncomes, adjustments, prepayments, planned, methods, fixedCosts, transactions] = await Promise.all([
+    const [settings, members, incomes, accounts, balanceSnapshots, transfers, extraIncomes, adjustments, prepayments, planned, methods, fixedCosts, transactions, paySlips] = await Promise.all([
       db.settings.get('main'),
       db.members.toArray(),
       db.incomes.toArray(),
@@ -41,6 +43,7 @@ export function useData(): AppData | undefined {
       db.methods.toArray(),
       db.fixedCosts.toArray(),
       db.transactions.orderBy('date').reverse().toArray(),
+      db.paySlips.toArray(),
     ])
     if (!settings || settings.deleted) return undefined
     const snapshots = alive(balanceSnapshots)
@@ -67,6 +70,7 @@ export function useData(): AppData | undefined {
       ),
       fixedCosts: alive(fixedCosts),
       transactions: alive(transactions),
+      paySlips: alive(paySlips).sort((a, b) => b.payDate.localeCompare(a.payDate)),
     }
   })
 }

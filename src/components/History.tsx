@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { billingOf } from '../lib/billing'
 import { inCycle } from '../lib/budget'
 import { cycleOf, cycleRule, formatMD, shiftCycle, todayYMD } from '../lib/dates'
+import { countByMethod, diffLabel, monthText, paymentMonthMismatches } from '../lib/paymentMonthCheck'
 import type { Transaction } from '../lib/types'
 import { bulkDeleteLabel } from '../lib/uiText'
 import { repo } from '../repo'
@@ -18,6 +19,12 @@ export function History({ data, onEdit }: Props) {
   const { settings, methods, transactions } = data
   const [offset, setOffset] = useState(0)
   const [methodFilter, setMethodFilter] = useState<string | undefined>(undefined)
+  // 引落月が計算と違う明細の点検（期間に関係なく、すべての明細が対象）
+  const [onlyMismatch, setOnlyMismatch] = useState(false)
+  const mismatches = useMemo(() => paymentMonthMismatches(transactions, methods), [transactions, methods])
+  const shownMismatches = methodFilter ? mismatches.filter((m) => m.method.id === methodFilter) : mismatches
+  const mismatchTotal = shownMismatches.reduce((s, m) => s + m.tx.amount, 0)
+  const mismatchByMethod = useMemo(() => countByMethod(mismatches), [mismatches])
   const cycle = shiftCycle(cycleOf(todayYMD(), cycleRule(settings)), offset, cycleRule(settings))
   const cycleTxs = transactions.filter((t) => inCycle(t.date, cycle))
   const txs = methodFilter ? cycleTxs.filter((t) => t.methodId === methodFilter) : cycleTxs
@@ -52,9 +59,34 @@ export function History({ data, onEdit }: Props) {
     for (const t of txs) await repo.remove('transactions', t.id)
   }
 
+  const mismatchGroups = new Map<string, typeof shownMismatches>()
+  for (const m of shownMismatches) mismatchGroups.set(m.specified, [...(mismatchGroups.get(m.specified) ?? []), m])
+
   return (
     <div className="history">
       <div className="card">
+        <div className="chips" role="group" aria-label="点検">
+          <button
+            className={`chip ${onlyMismatch ? 'on' : ''}`}
+            aria-pressed={onlyMismatch}
+            onClick={() => setOnlyMismatch(!onlyMismatch)}
+          >
+            引落月が計算と違う（{mismatches.length}件）
+          </button>
+        </div>
+        {onlyMismatch ? (
+          <div className="mismatch-summary">
+            <strong>
+              {methodFilter ? `${methods.find((m) => m.id === methodFilter)?.name ?? ''}の` : ''}対象 {shownMismatches.length}件・合計 {yen(mismatchTotal)}
+            </strong>
+            <p className="muted small">期間に関係なく、すべての明細から探しています。</p>
+            {mismatchByMethod.length > 0 && (
+              <p className="muted small">
+                {mismatchByMethod.map((e) => `${e.method.name} ${e.count}件`).join('・')}
+              </p>
+            )}
+          </div>
+        ) : (
         <div className="cycle-nav">
           <button className="icon-btn" onClick={() => setOffset(offset - 1)} aria-label="前のサイクル">
             ‹
@@ -72,6 +104,7 @@ export function History({ data, onEdit }: Props) {
             ›
           </button>
         </div>
+        )}
         <div className="chips method-filter">
           <button className={`chip ${methodFilter == null ? 'on' : ''}`} onClick={() => setMethodFilter(undefined)}>
             すべて
@@ -88,6 +121,35 @@ export function History({ data, onEdit }: Props) {
         </div>
       </div>
 
+      {onlyMismatch ? (
+        <section className="card">
+          <h2>引落月が計算と違う明細</h2>
+          {shownMismatches.length === 0 && <p className="muted">引落月が計算と違う明細はありません</p>}
+          {[...mismatchGroups].map(([ym, list]) => (
+            <div key={ym}>
+              <p className="date-head">指定: {monthText(ym)}払い</p>
+              <ul className="list">
+                {list.map(({ tx: t, method, specified, calculated, diff }) => (
+                  <li key={t.id} className="clickable" onClick={() => onEdit(t)}>
+                    <span className="grow">
+                      <span>{t.memo || t.category}</span>
+                      <span className="muted small">
+                        {formatMD(t.date)}利用・{t.memo ? `${t.category}・` : ''}
+                        {method.name}
+                      </span>
+                      <span className="small pm-diff">
+                        <span className="nowrap">指定: {monthText(specified)}払い</span>／<span className="nowrap">計算: {monthText(calculated)}払い（{diffLabel(diff)}）</span>
+                      </span>
+                    </span>
+                    <span className="amount">{yen(t.amount)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </section>
+      ) : (
+      <>
       {categories.length > 0 && (
         <section className="card">
           <h2>カテゴリ別</h2>
@@ -138,6 +200,8 @@ export function History({ data, onEdit }: Props) {
           </button>
         )}
       </section>
+      </>
+      )}
     </div>
   )
 }

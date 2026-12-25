@@ -16,7 +16,12 @@ import { FIXED_CATEGORY, type PaymentMethod, type Transaction, type YMD } from '
 export interface PasteRow {
   /** 貼り付けたテキストの何行目から始まる明細か（1 始まり） */
   line: number
+  /** メモに入れる店名。日付の括弧書き（キャンセル日など）があれば「店名（キャンセル）」の形で残す */
   store: string
+  /** 括弧書きを付けない店名（カテゴリの推定用） */
+  baseStore: string
+  /** 日付の括弧書き（「キャンセル」など。無ければ空） */
+  note: string
   date: YMD
   amount: number
 }
@@ -34,21 +39,27 @@ const pad = (n: number) => String(n).padStart(2, '0')
 /** 「利用日が新しい順」などの見出し行 */
 const HEADING = /^(利用日が)?(新しい|古い)順$|^(ご?利用明細|お支払い?明細)$/
 
-const DATE = /^(\d{4})年(\d{1,2})月(\d{1,2})日$/
+/** 「2026年12月18日」。後ろに「（キャンセル日）」のような括弧書きがあってもよい */
+const DATE = /^(\d{4})年(\d{1,2})月(\d{1,2})日(?:\((.*)\))?$/
 /** 「1,400円」「-1,200円」「▲500円」「−300円」。符号と全角は事前に整える */
 const AMOUNT = /^([-▲△])?¥?(\d+)円$/
 
 /** 全角数字・記号を半角にし、空白を除く。マイナスの各種記号は '-' にそろえる */
 const squash = (s: string) => normalize(s).replace(/[\s\u3000]/g, '').replace(/[−‐‑–—―ー－]/g, '-').replace(/,/g, '')
 
-function parseDate(s: string): YMD | undefined {
+/** 日付の後ろの括弧書き（「キャンセル日」「返品日」など）を、メモに残す短い言葉にする（末尾の「日」は除く） */
+const noteOf = (raw: string | undefined) => (raw ? raw.replace(/日$/, '') : '')
+
+function parseDateLine(s: string): { date: YMD; note: string } | undefined {
   const m = squash(s).match(DATE)
   if (!m) return undefined
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])]
   const last = new Date(y, mo, 0).getDate()
   if (mo < 1 || mo > 12 || d < 1 || d > last) return undefined
-  return `${y}-${pad(mo)}-${pad(d)}`
+  return { date: `${y}-${pad(mo)}-${pad(d)}`, note: noteOf(m[4]) }
 }
+
+const parseDate = (s: string): YMD | undefined => parseDateLine(s)?.date
 
 function parseAmountLine(s: string): number | undefined {
   const m = squash(s).match(AMOUNT)
@@ -72,13 +83,15 @@ export function parseStatement(text: string): PasteParse {
   const rows: PasteRow[] = []
   const used = new Set<number>()
   for (let i = 1; i < tokens.length - 1; i++) {
-    const date = parseDate(tokens[i].text)
+    const parsedDate = parseDateLine(tokens[i].text)
+    const date = parsedDate?.date
     const amount = parseAmountLine(tokens[i + 1].text)
     if (!date || amount == null || used.has(i - 1) || used.has(i)) continue
     const store = tokens[i - 1]
     // 店名の行が、金額や日付そのものなら 3 行 1 組ではない
     if (parseDate(store.text) || parseAmountLine(store.text) != null || HEADING.test(squash(store.text))) continue
-    rows.push({ line: store.line, store: store.text, date, amount })
+    const note = parsedDate!.note
+    rows.push({ line: store.line, store: note ? `${store.text}（${note}）` : store.text, baseStore: store.text, note, date, amount })
     used.add(i - 1).add(i).add(i + 1)
   }
   const unparsed = tokens
@@ -116,6 +129,8 @@ export interface PasteDraft {
   id: number
   line: number
   store: string
+  /** 日付の括弧書き。メモの末尾に「（note）」として付けてある（重複判定のキーには含めない） */
+  note: string
   date: YMD
   amountText: string
   /** 固定費でないときのカテゴリ */
@@ -155,12 +170,13 @@ export function buildDrafts(
   paymentMonth?: string,
 ): PasteDraft[] {
   const drafts: PasteDraft[] = rows.map((r, i) => {
-    const guess = guessCategory(r.store, existing)
+    const guess = guessCategory(r.baseStore, existing)
     const fixedByHistory = guess === FIXED_CATEGORY
     return {
       id: i,
       line: r.line,
       store: r.store,
+      note: r.note,
       date: r.date,
       amountText: String(r.amount),
       category: guess && guess !== FIXED_CATEGORY ? guess : UNCATEGORIZED,
@@ -252,6 +268,16 @@ export const PASTE_KEY_PREFIX = 'paste|'
 export const pasteKeyBase = (methodId: string, date: YMD, store: string, amount: number) =>
   `${PASTE_KEY_PREFIX}${methodId}|${date}|${storeKey(store)}|${amount}`
 
+/**
+ * 重複判定のキーに使う店名。日付の括弧書き（「（キャンセル）」など）は除く。
+ * 括弧なしの形式で取り込んだ同じ明細と、括弧ありの形式で貼り直した明細を、同じ明細として判定するため。
+ * 画面で店名を直して括弧書きが付いていないときは、直した店名のまま使う。
+ */
+export function keyStore(d: Pick<PasteDraft, 'store' | 'note'>): string {
+  const suffix = d.note ? `（${d.note}）` : ''
+  return suffix && d.store.endsWith(suffix) ? d.store.slice(0, -suffix.length) : d.store
+}
+
 /** 取り込み先の支払い方法・既存の支出と突き合わせて、各明細の扱いを決める */
 export function resolveDrafts(
   drafts: PasteDraft[],
@@ -278,12 +304,12 @@ export function resolveDrafts(
   for (const i of order) {
     const d = drafts[i]
     const amount = draftAmount(d)
-    const valid = amount != null && amount !== 0 && storeKey(d.store) !== '' && /^\d{4}-\d{2}-\d{2}$/.test(d.date)
+    const valid = amount != null && amount !== 0 && storeKey(keyStore(d)) !== '' && /^\d{4}-\d{2}-\d{2}$/.test(d.date)
     if (!valid) {
       out[i] = { status: 'invalid', importKey: '', willAdd: false }
       continue
     }
-    const base = pasteKeyBase(methodId, d.date, d.store, amount)
+    const base = pasteKeyBase(methodId, d.date, keyStore(d), amount)
     const n = (seen.get(base) ?? 0) + 1
     seen.set(base, n)
     const importKey = `${base}#${n}`
@@ -296,7 +322,7 @@ export function resolveDrafts(
     if (candidate) {
       claimed.add(candidate.id)
       const patch: Partial<Transaction> = {}
-      if (d.fillMemo && canFillMemo(candidate)) patch.memo = normalize(d.store)
+      if (d.fillMemo && canFillMemo(candidate)) patch.memo = d.store.trim()
       if (d.fillCategory && canFillCategory(candidate, d)) patch.category = effectiveCategory(d)
       if (d.fillPaymentMonth && canFillPaymentMonth(candidate, d, method)) patch.paymentMonth = d.paymentMonth
       const fills = Object.keys(patch).length > 0
@@ -362,7 +388,7 @@ export function planPaste(
       amount,
       category: d.fixed ? FIXED_CATEGORY : d.category,
       methodId: method.id!,
-      memo: normalize(d.store),
+      memo: d.store.trim(),
       ...(d.paymentMonth && method.kind === 'credit' && { paymentMonth: d.paymentMonth }),
       importKey: r.importKey,
     })

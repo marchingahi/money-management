@@ -1,4 +1,5 @@
-import { cashflowFor, inCycle, outflows, type CycleCashflow } from './budget'
+import { cashflowFor, inCycle, type CycleCashflow } from './budget'
+import { buildFlows } from './core'
 import { cycleInMonth, cycleOf, cycleRule, shiftCycle, type Cycle } from './dates'
 import { paymentDateOfMonth } from './resolveDates'
 import type { PaymentMethod, YMD } from './types'
@@ -156,7 +157,7 @@ export function rivoSchedule(method: PaymentMethod): RivoPayment[] {
 }
 
 export function buildAnnualPlan(data: AppData, year: number, today: YMD): AnnualPlan {
-  const { settings, members, incomes, methods, fixedCosts, transactions, planned, extraIncomes } = data
+  const { settings, members, incomes, methods, extraIncomes } = data
   const rule = cycleRule(settings)
   const current = cycleOf(today, rule)
   const cyclesOfYear = Array.from({ length: 12 }, (_, m0) => ({ m0, cycle: cycleInMonth(year, m0, rule) }))
@@ -165,7 +166,7 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
   // クレジットは利用の翌月以降に引き落とされるので、年初の給料サイクルに引き落とされる、前年末の（最大2サイクル前の）利用分も含める
   const first = cyclesOfYear[0].cycle
   const estimateCycles = [shiftCycle(first, -2, rule), shiftCycle(first, -1, rule), ...cyclesOfYear.map((c) => c.cycle)].filter((c) => kindOf(c) !== 'past')
-  const flows = outflows(today, methods, transactions, fixedCosts, estimateCycles, planned)
+  const flows = buildFlows(data, today, estimateCycles)
 
   const toItem = (o: (typeof flows)[number], it: (typeof flows)[number]['items'][number]): PlanItem => ({
     date: it.date,

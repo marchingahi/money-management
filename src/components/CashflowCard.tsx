@@ -1,20 +1,17 @@
 import { Fragment, useState } from 'react'
 import { Collapsible } from './Collapsible'
 import {
-  cashflowFor,
-  cycleEvents,
   isSettled,
   shortageKind,
-  projectAccounts,
   type AccountEvent,
   type IncomeStatus,
   outflowKey,
-  type Outflow,
   type OutflowItem,
 } from '../lib/budget'
+import type { Core } from '../lib/core'
 import { addDays } from 'date-fns'
 import { cycleRule, formatMD, fromYMD, toYMD, todayYMD, type Cycle } from '../lib/dates'
-import { accountLedger } from '../lib/ledger'
+import { ledgerFromEvents } from '../lib/ledger'
 import type { Account, Adjustment, ExtraIncome, PaymentMethod, Prepayment, Transaction, Transfer, YMD } from '../lib/types'
 import { yen, type AppData } from '../useData'
 import { BalanceForm } from './BalanceForm'
@@ -28,11 +25,8 @@ import { TransferForm } from './TransferForm'
 
 interface Props {
   data: AppData
-  /** 表示するサイクル（今回・次回・次々回） */
-  cycles: Cycle[]
-  /** 口座残高の入力日から表示の手前までのサイクル（繰越の計算にだけ使う） */
-  leadCycles: Cycle[]
-  flows: Outflow[]
+  /** 数字の組み立て（収支・入出金イベントの流れ・口座の繰越）。ホームと共通のコア */
+  core: Core
   /** 中身の支出をタップしたときに、編集画面を開く */
   onEditTx?: (tx: Transaction) => void
 }
@@ -45,7 +39,8 @@ const paydayLabel = (c: Cycle) => {
 const NEW_ACCOUNT = '__new'
 
 /** 給料ごとに「その期間の引落・支払いを済ませたあと、いくら残るか」を表示する */
-export function CashflowCard({ data, cycles, leadCycles, flows, onEditTx }: Props) {
+export function CashflowCard({ data, core, onEditTx }: Props) {
+  const { cycles } = core
   const { settings, accounts, transfers, adjustments, prepayments } = data
   // 初期表示は設定で選ぶ（既定は今回の給料。カード払い中心なら、使った分が引き落とされる次の給料にもできる）
   const [selected, setSelected] = useState(Math.min(settings.cashflowInitial === 'next' ? 1 : 0, cycles.length - 1))
@@ -93,10 +88,9 @@ export function CashflowCard({ data, cycles, leadCycles, flows, onEditTx }: Prop
           })
       : []
 
-  const toCashflow = (c: Cycle) => cashflowFor(c, data.members, data.incomes, flows, settings, data.extraIncomes)
-  const lead = leadCycles.map(toCashflow)
-  const all = cycles.map(toCashflow)
-  const carries = projectAccounts([...lead, ...all], accounts, settings, transfers, adjustments, prepayments)?.slice(lead.length) ?? null
+  // 表示する 3 回分（lead は繰越の計算にだけ使う）
+  const all = core.cashflows.slice(core.lead.length)
+  const carries = core.carries
 
   const cf = all[selected]
   const carry = carries?.[selected]
@@ -108,7 +102,7 @@ export function CashflowCard({ data, cycles, leadCycles, flows, onEditTx }: Prop
   const untracked = accounts.filter((a) => a.balance == null || !a.balanceDate)
 
   // 各予定が、口座残高に反映済みか
-  const events = new Map(cycleEvents(cf, accounts, settings, transfers, adjustments, prepayments).map((e) => [e.key, e]))
+  const events = new Map(core.stream[core.lead.length + selected].events.map((e) => [e.key, e]))
   const settled = (key: string) => {
     const e = events.get(key)
     const a = e && tracked(e.accountId)
@@ -123,8 +117,9 @@ export function CashflowCard({ data, cycles, leadCycles, flows, onEditTx }: Prop
   const eventsOn = (date: YMD, accountId?: string): AccountEvent[] => {
     const list = accountId ? accounts : [...accounts, { id: NEW_ACCOUNT, name: '', order: 0 }]
     const target = accountId ?? NEW_ACCOUNT
-    return [...lead, ...all]
-      .flatMap((c) => cycleEvents(c, list, settings, transfers, adjustments, prepayments))
+    return core
+      .streamFor(list)
+      .flatMap((c) => c.events)
       .filter((e) => e.accountId === target && e.date === date)
   }
 
@@ -155,7 +150,7 @@ export function CashflowCard({ data, cycles, leadCycles, flows, onEditTx }: Prop
   const cycleTransfers = transfers.filter((t) => t.date >= cf.cycle.start && t.date <= cf.cycle.end)
   const cycleAdjustments = adjustments.filter((a) => a.date >= cf.cycle.start && a.date <= cf.cycle.end)
   const ledgerAccount = ledgerAccountId ? accounts.find((a) => a.id === ledgerAccountId) : undefined
-  const ledger = ledgerAccount ? accountLedger(ledgerAccount, accounts, [...lead, ...all], settings, transfers, adjustments, prepayments) : null
+  const ledger = ledgerAccount ? ledgerFromEvents(ledgerAccount, core.stream) : null
 
   /** 残高不足を補う振替の初期値: 不足額（千円単位で切り上げ）を、引落の前日（今日より前なら今日）に、一番余裕のある口座から */
   const coverShortage = (accountId: string, date: YMD, balance: number) => {

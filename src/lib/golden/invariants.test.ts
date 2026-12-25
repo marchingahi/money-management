@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { buildAnnualPlan } from '../annualPlan'
 import { billingOf, defaultPaymentMonth } from '../billing'
 import { debitAmount, isSettled, outflowKey } from '../budget'
+import { outflowKeyOf } from '../resolveDates'
 import { assemble, eventsOf, snapshot } from './harness'
 import { ALL_SCENARIOS, TODAY, s1, s2, s5, s7 } from './scenarios'
 import type { AppData } from '../../useData'
@@ -45,12 +46,14 @@ eachScenario('%s', (_n, build) => {
         const same = a.flows.filter((f) => outflowKey(f) === outflowKey(o))
         expect(same).toHaveLength(1)
         expect(same[0].amount).toBe(o.amount)
-        const row = snap.billings.find((b) => b[0] === o.paymentDate && b[1] === o.method.name)
-        if (row) expect(row[2]).toBe(o.amount)
+        // 同じ日・同じカードで口座の違う請求が並ぶことがあるので、その日・そのカードの請求額のどれかと一致すればよい
+        const rows = snap.billings.filter((b) => b[0] === o.paymentDate && b[1] === o.method.name)
+        if (rows.length) expect(rows.map((r) => r[2])).toContain(o.amount)
       }
     }
     for (const c of a.s.committed) {
-      const flow = a.flows.find((f) => f.method.id === c.method.id && f.paymentDate === c.paymentDate)!
+      // 確定済みの引落は、出金と同じキー（支払い方法 × 引落日 × 口座の指定）で請求に結びつく
+      const flow = a.flows.find((f) => outflowKey(f) === outflowKeyOf(c.method.id, c.paymentDate, c.accountId))!
       expect(c.amount).toBeLessThanOrEqual(debitAmount(flow, data.prepayments))
     }
   })

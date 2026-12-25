@@ -1,8 +1,8 @@
-import { bonusEstimatesFor, fundsCycle } from './bonus'
+import { bonusEstimatesFor, fundsCycle, isBonusEstimate } from './bonus'
 import { methodAccountAt } from './methodAccount'
 import { latePosting, outflowKeyOf, resolveDates } from './resolveDates'
 import { plannedStatuses, remainingOf, type PlannedStatus } from './planned'
-import { cycleOf, cycleRule, daysBetween, dayWithinCycle, shiftCycle, type Cycle } from './dates'
+import { cycleRule, daysBetween, dayWithinCycle, shiftCycle, type Cycle } from './dates'
 import { FIXED_CATEGORY, type Account, type Adjustment, type ExtraIncome, type Prepayment, type PlannedExpense, type Transfer, type FixedCost, type Income, type Member, type PaymentMethod, type Settings, type Transaction, type YMD } from './types'
 
 export interface FixedStatus {
@@ -56,6 +56,8 @@ export interface BudgetSummary {
 export interface CommittedBilling {
   method: PaymentMethod
   paymentDate: YMD
+  /** 口座を指定した固定費の請求は、支払い方法の口座と別の請求（出金）なので、その口座（`outflowKey` と同じ区別） */
+  accountId?: string
   amount: number
 }
 
@@ -69,22 +71,26 @@ export function committedBillings(
   cycle: Cycle,
   incomeCycle: Cycle,
   prepayments: Prepayment[] = [],
+  fixedCosts: FixedCost[] = [],
 ): CommittedBilling[] {
   const byId = new Map(methods.map((m) => [m.id, m]))
+  const fixedById = new Map(fixedCosts.map((f) => [f.id, f]))
   const groups = new Map<string, CommittedBilling>()
   for (const t of txs) {
     const method = byId.get(t.methodId)
     if (!method || method.kind !== 'credit' || t.plannedId != null || t.date >= cycle.start) continue
     const paymentDate = resolveDates(t.date, method, { paymentMonth: t.paymentMonth }).paymentDate
     if (!inCycle(paymentDate, incomeCycle)) continue
-    const key = `${method.id}|${paymentDate}`
-    const g = groups.get(key) ?? { method, paymentDate, amount: 0 }
+    // 出金（outflows）と同じ区別: 口座を指定した固定費は、同じカード・同じ引落日でも別の請求
+    const accountId = (t.fixedCostId ? fixedById.get(t.fixedCostId)?.accountId : undefined) || undefined
+    const key = `${method.id}|${paymentDate}|${accountId ?? ''}`
+    const g = groups.get(key) ?? { method, paymentDate, ...(accountId && { accountId }), amount: 0 }
     g.amount += t.amount
     groups.set(key, g)
   }
   // 事前に支払い済みの分は、引落がなくなるので差し引く
   for (const g of groups.values()) {
-    const paid = prepayments.filter((p) => p.billKey === outflowKeyOf(g.method.id, g.paymentDate)).reduce((s, p) => s + p.amount, 0)
+    const paid = prepayments.filter((p) => p.billKey === outflowKeyOf(g.method.id, g.paymentDate, g.accountId)).reduce((s, p) => s + p.amount, 0)
     g.amount = Math.max(g.amount - paid, 0)
   }
   return [...groups.values()]
@@ -168,7 +174,7 @@ export function summarize(
     .filter((t) => !isFixedTx(t) && t.plannedId == null && inCycle(t.date, cycle))
     .reduce((s, t) => s + t.amount, 0)
   const remaining = budget - spent
-  const committed = committedBillings(txs, methods, cycle, incomeCycle, prepayments)
+  const committed = committedBillings(txs, methods, cycle, incomeCycle, prepayments, fixedCosts)
   const committedTotal = committed.reduce((sum, c) => sum + c.amount, 0)
   const daysLeft = inCycle(today, cycle) ? daysBetween(today, cycle.end) + 1 : null
   const perDay = daysLeft ? Math.floor(Math.max(remaining, 0) / daysLeft) : null
@@ -414,9 +420,25 @@ export const incomeDate = (cycle: Cycle, member: Member, cycleStartDay?: number)
   member.payday === cycleStartDay ? cycle.start : dayWithinCycle(cycle, member.payday)
 
 /** 口座のお金が動く予定 1 件 */
+/** 入出金イベントの種類 */
+export type EventKind = 'income' | 'extra' | 'outflow' | 'savings' | 'transfer' | 'prepayment' | 'adjustment'
+
+/** イベントの元データへの参照（画面で中身を開く・突き合わせるための手がかり） */
+export interface EventRef {
+  /** 給料: 世帯メンバーの ID / 臨時収入・振替・事前支払い・調整: その ID / 出金: `outflowKey` / 貯金: サイクル開始日 */
+  id?: string
+  /** 出金の中身のうち、記録済みの支出（明細）の ID */
+  txIds?: string[]
+}
+
 export interface AccountEvent {
   /** 残高入力日当日の予定を「未反映」として指定するためのキー */
   key: string
+  /** 種類（収入・臨時収入・出金・貯金・振替・事前支払い・調整） */
+  kind: EventKind
+  /** 金額が確定しているか。見込み（給料の見込み・賞与の見込み・固定費の見込み・締め日前のカード請求など）は false */
+  confirmed: boolean
+  ref: EventRef
   date: YMD
   /** 口座に実際にお金が動いた日。残高に反映済みかの判定に使う（date と違うのは、賞与を次のサイクルの収入にするとき） */
   settleDate?: YMD
@@ -461,7 +483,7 @@ export function cycleEvents(
   }
   for (const i of cf.incomes) {
     push(
-      { key: `income:${i.member.id}@${cf.cycle.start}`, date: incomeDate(cf.cycle, i.member, settings.cycleStartDay), amount: i.amount, label: `${i.member.name}の手取り` },
+      { key: `income:${i.member.id}@${cf.cycle.start}`, kind: 'income', confirmed: i.actual != null, ref: { id: i.member.id }, date: incomeDate(cf.cycle, i.member, settings.cycleStartDay), amount: i.amount, label: `${i.member.name}の手取り` },
       i.member.accountId,
     )
   }
@@ -469,6 +491,9 @@ export function cycleEvents(
     push(
       {
         key: `extra:${x.id}`,
+        kind: 'extra',
+        confirmed: !isBonusEstimate(x),
+        ref: { id: x.id },
         // 賞与は、使えるのが次の給料日からなので、そのサイクルの開始日の入金として数える（実際の入金日は settleDate）
         date: x.bonusKey ? cf.cycle.start : x.date,
         ...(x.bonusKey && { settleDate: x.date }),
@@ -482,6 +507,10 @@ export function cycleEvents(
     push(
       {
         key: outflowKey(o),
+        kind: 'outflow',
+        // 締め日前のカード請求・固定費や予定の出費の見込みを含む出金は見込み
+        confirmed: o.confirmed && !o.includesEstimate,
+        ref: { id: outflowKey(o), txIds: o.items.flatMap((it) => (it.txId ? [it.txId] : [])) },
         date: o.paymentDate,
         // 事前に支払い済みの分は、口座から引き落とされない
         amount: -debitAmount(o, prepayments),
@@ -491,7 +520,7 @@ export function cycleEvents(
     )
   }
   push(
-    { key: `savings@${cf.cycle.start}`, date: cf.cycle.start, amount: -cf.savings, label: '先取り貯金' },
+    { key: `savings@${cf.cycle.start}`, kind: 'savings', confirmed: true, ref: { id: cf.cycle.start }, date: cf.cycle.start, amount: -cf.savings, label: '先取り貯金' },
     settings.savingsAccountId,
   )
   // 振替は両方の口座が登録されているものだけ（家計全体では増減しない）
@@ -500,18 +529,18 @@ export function cycleEvents(
     if (!inCycle(t.date, cf.cycle) || !ids.has(t.fromAccountId) || !ids.has(t.toAccountId)) continue
     const from = accounts.find((a) => a.id === t.fromAccountId)!.name
     const to = accounts.find((a) => a.id === t.toAccountId)!.name
-    events.push({ key: `transfer:${t.id}:out`, date: t.date, amount: -t.amount, accountId: t.fromAccountId, label: `${to}へ振替` })
-    events.push({ key: `transfer:${t.id}:in`, date: t.date, amount: t.amount, accountId: t.toAccountId, label: `${from}から振替` })
+    events.push({ key: `transfer:${t.id}:out`, kind: 'transfer', confirmed: true, ref: { id: t.id }, date: t.date, amount: -t.amount, accountId: t.fromAccountId, label: `${to}へ振替` })
+    events.push({ key: `transfer:${t.id}:in`, kind: 'transfer', confirmed: true, ref: { id: t.id }, date: t.date, amount: t.amount, accountId: t.toAccountId, label: `${from}から振替` })
   }
   // 事前に支払った請求のうち、支払い元に口座を選んだものは、支払った日にその口座から出金する
   for (const p of prepayments) {
     if (!p.accountId || !inCycle(p.paidDate, cf.cycle)) continue
-    events.push({ key: `prepay:${p.id}`, date: p.paidDate, amount: -p.amount, accountId: resolve(p.accountId) ?? p.accountId, label: `${p.methodName}の事前支払い` })
+    events.push({ key: `prepay:${p.id}`, kind: 'prepayment', confirmed: true, ref: { id: p.id }, date: p.paidDate, amount: -p.amount, accountId: resolve(p.accountId) ?? p.accountId, label: `${p.methodName}の事前支払い` })
   }
   // 残高の調整（微調整）は、実際の残高とのずれを直す金額。収入・支出ではなく、口座の残高にだけ加える
   for (const a of adjustments) {
     if (!inCycle(a.date, cf.cycle)) continue
-    events.push({ key: `adjust:${a.id}`, date: a.date, amount: a.amount, accountId: resolve(a.accountId) ?? a.accountId, label: a.memo ? `残高の調整（${a.memo}）` : '残高の調整' })
+    events.push({ key: `adjust:${a.id}`, kind: 'adjustment', confirmed: true, ref: { id: a.id }, date: a.date, amount: a.amount, accountId: resolve(a.accountId) ?? a.accountId, label: a.memo ? `残高の調整（${a.memo}）` : '残高の調整' })
   }
   // 同じ日は入金を先に数える（振替で補った日に引落があっても不足扱いにしない）
   return events.sort((a, b) => a.date.localeCompare(b.date) || b.amount - a.amount)
@@ -544,24 +573,22 @@ export interface CycleCarry {
   closing: number
 }
 
+/** あるサイクルの入出金イベント（コアの入出金イベントの流れを、サイクルごとに区切ったもの） */
+export interface CycleEventsOf {
+  cycle: Cycle
+  events: AccountEvent[]
+}
+
 /**
- * 残高を入れた口座ごとに、連続したサイクルの繰越を計算する。
- * cashflows は、最も古い残高入力日を含むサイクルから始まっている必要がある。
+ * 残高を入れた口座ごとに、連続したサイクルの繰越を、入出金イベントの流れから計算する。
+ * cycles は、最も古い残高入力日を含むサイクルから始まっている必要がある。
  */
-export function projectAccounts(
-  cashflows: CycleCashflow[],
-  accounts: Account[],
-  settings: Settings,
-  transfers: Transfer[] = [],
-  adjustments: Adjustment[] = [],
-  prepayments: Prepayment[] = [],
-): CycleCarry[] | null {
+export function carryFromEvents(cycles: CycleEventsOf[], accounts: Account[]): CycleCarry[] | null {
   const tracked = accounts.filter((a) => a.balance != null && a.balanceDate)
   if (!tracked.length) return null
   const running = new Map(tracked.map((a) => [a.id!, a.balance!]))
 
-  return cashflows.map((cf) => {
-    const events = cycleEvents(cf, accounts, settings, transfers, adjustments, prepayments)
+  return cycles.map(({ cycle, events }) => {
     const carries = tracked.map((account) => {
       const opening = running.get(account.id!)!
       let balance = opening
@@ -575,7 +602,7 @@ export function projectAccounts(
         if (balance < 0 && e.amount < 0) shortages.push({ date: e.date, balance, label: e.label })
       }
       running.set(account.id!, balance)
-      return { account, fromInput: inCycle(account.balanceDate!, cf.cycle), opening, closing: balance, shortage, shortages }
+      return { account, fromInput: inCycle(account.balanceDate!, cycle), opening, closing: balance, shortage, shortages }
     })
     return {
       accounts: carries,
@@ -583,6 +610,24 @@ export function projectAccounts(
       closing: carries.reduce((s, c) => s + c.closing, 0),
     }
   })
+}
+
+/**
+ * 残高を入れた口座ごとに、連続したサイクルの繰越を計算する（収支からイベントを作って `carryFromEvents` に渡す入口）。
+ * cashflows は、最も古い残高入力日を含むサイクルから始まっている必要がある。
+ */
+export function projectAccounts(
+  cashflows: CycleCashflow[],
+  accounts: Account[],
+  settings: Settings,
+  transfers: Transfer[] = [],
+  adjustments: Adjustment[] = [],
+  prepayments: Prepayment[] = [],
+): CycleCarry[] | null {
+  return carryFromEvents(
+    cashflows.map((cf) => ({ cycle: cf.cycle, events: cycleEvents(cf, accounts, settings, transfers, adjustments, prepayments) })),
+    accounts,
+  )
 }
 
 /**
@@ -599,48 +644,4 @@ export function shortageKind(carry: CycleCarry): 'transfer' | 'insufficient' | n
   }, 0)
   const spare = carry.accounts.filter((a) => !a.shortage).reduce((sum, a) => sum + Math.max(a.closing, 0), 0)
   return spare >= needed ? 'transfer' : 'insufficient'
-}
-
-export interface BudgetImpact {
-  /** 今サイクルの残り予算（使った日ベース） */
-  remaining: number
-  /** 残高を入力済みの口座ごとの、今サイクル終了時点の繰越見込み */
-  accounts: { account: Account; closing: number }[]
-}
-
-/**
- * ある取引の集合（インポート前・後など）を渡したときの、今サイクルの残り予算と
- * 口座繰越への影響をまとめて計算する。Home 画面の計算と同じ組み立て方をしている。
- */
-export function budgetImpactFor(
-  txs: Transaction[],
-  today: YMD,
-  members: Member[],
-  incomeRecords: Income[],
-  accounts: Account[],
-  methods: PaymentMethod[],
-  fixedCosts: FixedCost[],
-  transfers: Transfer[],
-  planned: (PlannedExpense & { id: string })[],
-  settings: Settings,
-  extraIncomes: ExtraIncome[] = [],
-  adjustments: Adjustment[] = [],
-  prepayments: Prepayment[] = [],
-): BudgetImpact {
-  const cycle = cycleOf(today, cycleRule(settings))
-  const incomeCycle = budgetIncomeCycle(cycle, settings)
-  const s = summarize(cycle, today, members, incomeRecords, fixedCosts, txs, settings, incomeCycle, planned, methods, extraIncomes, prepayments)
-  const cycles = [0, 1, 2].map((n) => shiftCycle(cycle, n, cycleRule(settings)))
-  const flows = outflows(today, methods, txs, fixedCosts, cycles, planned)
-  const oldestBalance = accounts.flatMap((a) => (a.balance != null && a.balanceDate ? [a.balanceDate] : [])).sort()[0]
-  const leadCycles: Cycle[] = []
-  if (oldestBalance && oldestBalance < cycle.start) {
-    for (let n = -1; n >= -6 && shiftCycle(cycle, n + 1, cycleRule(settings)).start > oldestBalance; n--) {
-      leadCycles.unshift(shiftCycle(cycle, n, cycleRule(settings)))
-    }
-  }
-  const toCashflow = (c: Cycle) => cashflowFor(c, members, incomeRecords, flows, settings, extraIncomes)
-  const carries = projectAccounts([...leadCycles.map(toCashflow), ...cycles.map(toCashflow)], accounts, settings, transfers, adjustments, prepayments)
-  const carry = carries?.[leadCycles.length]
-  return { remaining: s.remaining, accounts: carry?.accounts.map((c) => ({ account: c.account, closing: c.closing })) ?? [] }
 }

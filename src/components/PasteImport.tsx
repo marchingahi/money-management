@@ -61,7 +61,7 @@ const FORMAT_LABEL: Record<PasteFormat, string> = {
 
 const monthLabel = (ym: string) => `${ym.slice(0, 4)}年${Number(ym.slice(5))}月`
 
-/** 明細ごとの支払月。計算（締め日・引落日）と違う指定には、そのことが分かる表示を付ける */
+/** 明細ごとの○月払い。計算（締め日・引落日）と違う指定には、そのことが分かる表示を付ける */
 function PaymentMonthField({
   d,
   method,
@@ -77,11 +77,11 @@ function PaymentMonthField({
   return (
     <div className="field paste-pm">
       <span className="field-label">
-        支払月
+        ○月払い
         {info.differs && <span className="badge est guess">計算と違う</span>}
       </span>
       <div className="paste-pm-row">
-        <input type="month" aria-label="支払月" value={d.paymentMonth ?? ''} disabled={locked} onChange={(e) => onChange(e.target.value || undefined)} />
+        <input type="month" aria-label="○月払い" value={d.paymentMonth ?? ''} disabled={locked} onChange={(e) => onChange(e.target.value || undefined)} />
         {d.paymentMonth && !locked && (
           <button className="link-btn" onClick={() => onChange(undefined)}>
             計算に戻す
@@ -243,12 +243,12 @@ export function PasteImport({ data }: Props) {
             </select>
           </label>
           <label className="field">
-            <span className="field-label">支払月の初期値（任意）</span>
+            <span className="field-label">○月払いの初期値（任意）</span>
             <input type="month" value={paymentMonth} disabled={!isCredit} onChange={(e) => setPaymentMonth(e.target.value)} />
             <span className="muted small">
               {isCredit
                 ? '未指定なら、支払い方法の締め日・引落日から計算します。指定すると全明細の初期値にし、確認画面で明細ごとに変更できます。'
-                : 'クレジット以外の支払い方法では、支払月は使いません。'}
+                : 'クレジット以外の支払い方法では、○月払いは使いません。'}
             </span>
           </label>
           <label className="field">
@@ -304,10 +304,10 @@ export function PasteImport({ data }: Props) {
           {isCredit && (
             <p className="muted small">
               {parsed.format === 'smbc'
-                ? '支払月: 明細の「支払予定月」を使います（貼り付け前の指定より優先）。明細ごとに変更できます'
+                ? '○月払い: 明細の「支払予定月」を使います（貼り付け前の指定より優先）。明細ごとに変更できます'
                 : paymentMonth
-                  ? `支払月の初期値: ${monthLabel(paymentMonth)}払い（明細ごとに変更できます）`
-                  : '支払月の初期値: 未指定（締め日・引落日から計算。明細ごとに指定できます）'}
+                  ? `○月払いの初期値: ${monthLabel(paymentMonth)}払い（明細ごとに変更できます）`
+                  : '○月払いの初期値: 未指定（締め日・引落日から計算。明細ごとに指定できます）'}
               {changedMonths > 0 && `。${changedMonths}件は個別に変更済みです`}
             </p>
           )}
@@ -391,7 +391,7 @@ export function PasteImport({ data }: Props) {
                       disabled={paymentMonthFillable === 0}
                       onClick={() => setDrafts((ds) => bulkFill(ds, resolutions, 'paymentMonth', true, method))}
                     >
-                      支払月をまとめて更新（{paymentMonthFillable}件）
+                      ○月払いをまとめて更新（{paymentMonthFillable}件）
                     </button>
                     <button
                       className="btn"
@@ -402,7 +402,7 @@ export function PasteImport({ data }: Props) {
                       補完をすべて解除
                     </button>
                   </div>
-                  <p className="muted small">補完は、既存のメモが空のもの・既存のカテゴリが未分類で補うカテゴリが決まっているもの・支払月が指定と違うものだけです。補完を選んだ明細は、新規としては取り込みません。</p>
+                  <p className="muted small">補完は、既存のメモが空のもの・既存のカテゴリが未分類で補うカテゴリが決まっているもの・○月払いが指定と違うものだけです。補完を選んだ明細は、新規としては取り込みません。</p>
                 </>
               )}
             </div>
@@ -599,7 +599,7 @@ export function PasteImport({ data }: Props) {
                             onChange={(e) => patch(d.id, { fillPaymentMonth: e.target.checked, ...(e.target.checked && { include: false }) })}
                           />
                           <span>
-                            既存の支払月（{r.match.paymentMonth ? monthLabel(r.match.paymentMonth) : '計算どおり'}）を「{monthLabel(d.paymentMonth!)}」に更新する
+                            既存の○月払い（{r.match.paymentMonth ? monthLabel(r.match.paymentMonth) : '計算どおり'}）を「{monthLabel(d.paymentMonth!)}」に更新する
                           </span>
                         </label>
                       )}
@@ -620,7 +620,7 @@ export function PasteImport({ data }: Props) {
               {result.ok}件を保存しました。
               {result.failed > 0
                 ? `${result.failed}件は保存できませんでした。もう一度「保存」を押すと、保存できなかった分だけ再試行します（保存済みの分は重複しません）。`
-                : '履歴画面で明細を確認できます。'}
+                : '「明細」タブで明細を確認できます。'}
             </p>
           )}
 

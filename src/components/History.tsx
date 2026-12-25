@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { billingOf } from '../lib/billing'
 import { inCycle } from '../lib/budget'
 import { cycleOf, cycleRule, formatMD, shiftCycle, todayYMD } from '../lib/dates'
+import { BillingRecon } from './BillingRecon'
 import { countByMethod, diffLabel, monthText, paymentMonthMismatches } from '../lib/paymentMonthCheck'
 import type { Transaction } from '../lib/types'
 import { bulkDeleteLabel } from '../lib/uiText'
@@ -21,6 +22,8 @@ export function History({ data, onEdit }: Props) {
   const [methodFilter, setMethodFilter] = useState<string | undefined>(undefined)
   // 引落月が計算と違う明細の点検（期間に関係なく、すべての明細が対象）
   const [onlyMismatch, setOnlyMismatch] = useState(false)
+  // 支払月別集計（カード会社の請求額との突合）
+  const [recon, setRecon] = useState(false)
   const mismatches = useMemo(() => paymentMonthMismatches(transactions, methods), [transactions, methods])
   const shownMismatches = methodFilter ? mismatches.filter((m) => m.method.id === methodFilter) : mismatches
   const mismatchTotal = shownMismatches.reduce((s, m) => s + m.tx.amount, 0)
@@ -62,18 +65,44 @@ export function History({ data, onEdit }: Props) {
   const mismatchGroups = new Map<string, typeof shownMismatches>()
   for (const m of shownMismatches) mismatchGroups.set(m.specified, [...(mismatchGroups.get(m.specified) ?? []), m])
 
+  const checkChips = (
+      <div className="chips" role="group" aria-label="点検">
+        <button
+          className={`chip ${onlyMismatch ? 'on' : ''}`}
+          aria-pressed={onlyMismatch}
+          onClick={() => {
+            setOnlyMismatch(!onlyMismatch)
+            setRecon(false)
+          }}
+        >
+          引落月が計算と違う（{mismatches.length}件）
+        </button>
+        <button
+          className={`chip ${recon ? 'on' : ''}`}
+          aria-pressed={recon}
+          onClick={() => {
+            setRecon(!recon)
+            setOnlyMismatch(false)
+          }}
+        >
+          支払月別集計（請求額と突合）
+        </button>
+      </div>
+  )
+
+  if (recon) {
+    return (
+      <div className="history">
+        <div className="card">{checkChips}</div>
+        <BillingRecon data={data} onEdit={onEdit} />
+      </div>
+    )
+  }
+
   return (
     <div className="history">
       <div className="card">
-        <div className="chips" role="group" aria-label="点検">
-          <button
-            className={`chip ${onlyMismatch ? 'on' : ''}`}
-            aria-pressed={onlyMismatch}
-            onClick={() => setOnlyMismatch(!onlyMismatch)}
-          >
-            引落月が計算と違う（{mismatches.length}件）
-          </button>
-        </div>
+        {checkChips}
         {onlyMismatch ? (
           <div className="mismatch-summary">
             <strong>

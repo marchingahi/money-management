@@ -283,6 +283,8 @@ export interface Settings {
   classRules?: ClassRule[]
   /** 年間計画の設定 */
   annualPlan?: AnnualPlanSettings
+  /** 支払月別集計で保存した、カード会社の請求額（'2026-04|<支払い方法ID>' → 請求明細の「お支払金額総合計」）。突合の確認用 */
+  billingChecks?: Record<string, number>
   /** 旧形式の口座残高（口座が 1 つだった頃）。移行後は使わない */
   balance?: number
   balanceDate?: YMD

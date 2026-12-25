@@ -20,6 +20,8 @@ export interface PasteRow {
   store: string
   /** 括弧書きを付けない店名（カテゴリの推定用） */
   baseStore: string
+  /** 日付の括弧書き（「キャンセル」など。無ければ空） */
+  note: string
   date: YMD
   amount: number
 }
@@ -89,7 +91,7 @@ export function parseStatement(text: string): PasteParse {
     // 店名の行が、金額や日付そのものなら 3 行 1 組ではない
     if (parseDate(store.text) || parseAmountLine(store.text) != null || HEADING.test(squash(store.text))) continue
     const note = parsedDate!.note
-    rows.push({ line: store.line, store: note ? `${store.text}（${note}）` : store.text, baseStore: store.text, date, amount })
+    rows.push({ line: store.line, store: note ? `${store.text}（${note}）` : store.text, baseStore: store.text, note, date, amount })
     used.add(i - 1).add(i).add(i + 1)
   }
   const unparsed = tokens
@@ -127,6 +129,8 @@ export interface PasteDraft {
   id: number
   line: number
   store: string
+  /** 日付の括弧書き。メモの末尾に「（note）」として付けてある（重複判定のキーには含めない） */
+  note: string
   date: YMD
   amountText: string
   /** 固定費でないときのカテゴリ */
@@ -172,6 +176,7 @@ export function buildDrafts(
       id: i,
       line: r.line,
       store: r.store,
+      note: r.note,
       date: r.date,
       amountText: String(r.amount),
       category: guess && guess !== FIXED_CATEGORY ? guess : UNCATEGORIZED,
@@ -263,6 +268,16 @@ export const PASTE_KEY_PREFIX = 'paste|'
 export const pasteKeyBase = (methodId: string, date: YMD, store: string, amount: number) =>
   `${PASTE_KEY_PREFIX}${methodId}|${date}|${storeKey(store)}|${amount}`
 
+/**
+ * 重複判定のキーに使う店名。日付の括弧書き（「（キャンセル）」など）は除く。
+ * 括弧なしの形式で取り込んだ同じ明細と、括弧ありの形式で貼り直した明細を、同じ明細として判定するため。
+ * 画面で店名を直して括弧書きが付いていないときは、直した店名のまま使う。
+ */
+export function keyStore(d: Pick<PasteDraft, 'store' | 'note'>): string {
+  const suffix = d.note ? `（${d.note}）` : ''
+  return suffix && d.store.endsWith(suffix) ? d.store.slice(0, -suffix.length) : d.store
+}
+
 /** 取り込み先の支払い方法・既存の支出と突き合わせて、各明細の扱いを決める */
 export function resolveDrafts(
   drafts: PasteDraft[],
@@ -289,12 +304,12 @@ export function resolveDrafts(
   for (const i of order) {
     const d = drafts[i]
     const amount = draftAmount(d)
-    const valid = amount != null && amount !== 0 && storeKey(d.store) !== '' && /^\d{4}-\d{2}-\d{2}$/.test(d.date)
+    const valid = amount != null && amount !== 0 && storeKey(keyStore(d)) !== '' && /^\d{4}-\d{2}-\d{2}$/.test(d.date)
     if (!valid) {
       out[i] = { status: 'invalid', importKey: '', willAdd: false }
       continue
     }
-    const base = pasteKeyBase(methodId, d.date, d.store, amount)
+    const base = pasteKeyBase(methodId, d.date, keyStore(d), amount)
     const n = (seen.get(base) ?? 0) + 1
     seen.set(base, n)
     const importKey = `${base}#${n}`

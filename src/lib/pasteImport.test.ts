@@ -54,8 +54,8 @@ describe('parseStatement', () => {
   it('店名・日付・金額の3行を1明細として読み、見出しと空行は無視する', () => {
     const p = parseStatement(SAMPLE)
     expect(p.rows).toEqual([
-      { line: 3, store: '店名A', baseStore: '店名A', date: '2026-12-22', amount: 200 },
-      { line: 7, store: '店名B', baseStore: '店名B', date: '2026-12-21', amount: 1400 },
+      { line: 3, store: '店名A', baseStore: '店名A', note: '', date: '2026-12-22', amount: 200 },
+      { line: 7, store: '店名B', baseStore: '店名B', note: '', date: '2026-12-21', amount: 1400 },
     ])
     expect(p.unparsed).toEqual([])
     expect(p.newestFirst).toBe(true)
@@ -63,7 +63,7 @@ describe('parseStatement', () => {
 
   it('全角数字・カンマ・空白・CRLFを許容する', () => {
     const p = parseStatement('コンビニ\r\n２０２６年１２月　５日\r\n１，２３４ 円\r\n')
-    expect(p.rows).toEqual([{ line: 1, store: 'コンビニ', baseStore: 'コンビニ', date: '2026-12-05', amount: 1234 }])
+    expect(p.rows).toEqual([{ line: 1, store: 'コンビニ', baseStore: 'コンビニ', note: '', date: '2026-12-05', amount: 1234 }])
   })
 
   it('マイナス金額（-, −, ▲）も落とさず読む', () => {
@@ -84,7 +84,7 @@ describe('parseStatement', () => {
   it('日付の後ろの「（キャンセル日）」を読み取り、メモに「店名（キャンセル）」と残す（マイナス金額）', () => {
     const p = parseStatement('ニトリネット\n2026年12月18日（キャンセル日）\n-13,931円')
     expect(p.unparsed).toEqual([])
-    expect(p.rows).toEqual([{ line: 1, store: 'ニトリネット（キャンセル）', baseStore: 'ニトリネット', date: '2026-12-18', amount: -13931 }])
+    expect(p.rows).toEqual([{ line: 1, store: 'ニトリネット（キャンセル）', baseStore: 'ニトリネット', note: 'キャンセル', date: '2026-12-18', amount: -13931 }])
     expect(looksLikeRefund(p.rows[0].store, p.rows[0].amount)).toBe(true)
   })
 
@@ -563,5 +563,66 @@ describe('キャンセル明細の取り込み', () => {
     const history = [tx({ id: 'h', memo: 'ニトリネット', category: '日用品' })]
     const { d } = drafts('ニトリネット\n2026年12月18日（キャンセル日）\n-13,931円', history)
     expect(d[0]).toMatchObject({ store: 'ニトリネット（キャンセル）', category: '日用品', categoryGuessed: true })
+  })
+})
+
+describe('キャンセル明細の重複判定の互換性', () => {
+  const LEGACY = 'ニトリネット\n2026年12月18日\n-13,931円'
+  const NEW_FORMAT = 'ニトリネット\n2026年12月18日（キャンセル日）\n-13,931円'
+
+  it('取り込みキーは括弧書きを除いた店名で作る（メモには括弧書きを残す）', () => {
+    const [t] = plan(NEW_FORMAT).adds
+    expect(t.importKey).toBe('paste|paypay|2026-12-18|ニトリネット|-13931#1')
+    expect(t.memo).toBe('ニトリネット（キャンセル）')
+    expect(plan(LEGACY).adds[0].importKey).toBe(t.importKey)
+  })
+
+  it('括弧なしで取り込み済みのキャンセル明細は、括弧あり形式を貼り直しても増えない', () => {
+    const legacy = plan(LEGACY).adds
+    expect(legacy[0].memo).toBe('ニトリネット')
+    const again = plan(NEW_FORMAT, legacy)
+    expect(again.adds).toHaveLength(0)
+    expect(again.counts.duplicate).toBe(1)
+  })
+
+  it('逆に、括弧ありで取り込み済みのものを括弧なしで貼り直しても増えない', () => {
+    expect(plan(LEGACY, plan(NEW_FORMAT).adds).counts.duplicate).toBe(1)
+  })
+
+  it('元の購入（プラス）とキャンセル（マイナス）は金額の符号で区別され、別の明細になる', () => {
+    const text = 'ニトリネット\n2026年12月18日（キャンセル日）\n-13,931円\nニトリネット\n2026年12月18日\n13,931円'
+    const out = plan(text)
+    expect(out.adds).toHaveLength(2)
+    expect(new Set(out.adds.map((t) => t.importKey)).size).toBe(2)
+    // 片方だけ取り込み済みでも、もう片方は新規
+    const onlyPurchase = plan('ニトリネット\n2026年12月18日\n13,931円').adds
+    const next = plan(text, onlyPurchase)
+    expect(next.counts.duplicate).toBe(1)
+    expect(next.adds.map((t) => t.amount)).toEqual([-13931])
+  })
+
+  it('同じ日・同じ店・同じ金額のキャンセルが複数あっても、出現順で区別でき、括弧なしの取り込み済み分とも対応する', () => {
+    const two = 'ニトリネット\n2026年12月18日（キャンセル日）\n-500円\nニトリネット\n2026年12月18日（キャンセル日）\n-500円'
+    const a = plan(two)
+    expect(a.adds.map((t) => t.importKey)).toEqual(['paste|paypay|2026-12-18|ニトリネット|-500#2', 'paste|paypay|2026-12-18|ニトリネット|-500#1'])
+    // 括弧なしで1件だけ取り込み済み → 括弧あり2件を貼ると、1件は重複・1件が新規
+    const legacyOne = plan('ニトリネット\n2026年12月18日\n-500円').adds
+    const b = plan(two, legacyOne)
+    expect(b.counts.duplicate).toBe(1)
+    expect(b.adds).toHaveLength(1)
+    // 2件とも取り込み済みなら増えない
+    expect(plan(two, a.adds).adds).toHaveLength(0)
+  })
+
+  it('画面で店名を直したときは、直した店名でキーを作る', () => {
+    const edited = plan(NEW_FORMAT, [], undefined, (d) => {
+      d[0].store = 'ニトリ'
+    })
+    expect(edited.adds[0].importKey).toBe('paste|paypay|2026-12-18|ニトリ|-13931#1')
+    // 括弧書きの付いた店名のまま直した場合は、括弧書きを除いて判定する
+    const kept = plan(NEW_FORMAT, [], undefined, (d) => {
+      d[0].store = 'ニトリネット（キャンセル）'
+    })
+    expect(kept.adds[0].importKey).toBe('paste|paypay|2026-12-18|ニトリネット|-13931#1')
   })
 })

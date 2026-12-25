@@ -1,6 +1,6 @@
 import { useState, type ChangeEvent } from 'react'
 import { repo } from '../repo'
-import { billingOf } from '../lib/billing'
+import { billingOf, defaultPaymentMonth, entryPaymentMonth } from '../lib/billing'
 import { formatMD, todayYMD } from '../lib/dates'
 import { recognizeReceipt } from '../lib/receiptOcr'
 import { CATEGORIES, FIXED_CATEGORY, type Transaction } from '../lib/types'
@@ -40,6 +40,8 @@ export function EntryForm({ data, initial, onClose }: Props) {
   const [memo, setMemo] = useState(initial?.memo ?? '')
   const [fixedCostId, setFixedCostId] = useState<string | undefined>(initial?.fixedCostId)
   const [plannedId, setPlannedId] = useState<string | undefined>(initial?.plannedId)
+  // 引落月の操作。null: 未操作 / '': 解除 / 'yyyy-MM': 指定
+  const [pmEdit, setPmEdit] = useState<string | null>(null)
   const [ocrBusy, setOcrBusy] = useState(false)
   const [ocrNote, setOcrNote] = useState('')
   // 払い終わっていない予定の出費（一部払いを含む）＋この支出がすでに紐付いているもの
@@ -52,9 +54,9 @@ export function EntryForm({ data, initial, onClose }: Props) {
   )
 
   const method = data.methods.find((m) => m.id === methodId)
-  // 取り込み時の引落月指定は、利用日とカードが変わっていない間だけ有効
-  const paymentMonth =
-    initial?.paymentMonth && date === initial.date && methodId === initial.methodId ? initial.paymentMonth : undefined
+  // 引落月の指定。操作していなければ、保存済みの指定を利用日とカードが変わっていない間だけ引き継ぐ。ここで指定・解除もできる
+  const paymentMonth = entryPaymentMonth(initial, date, methodId, pmEdit)
+  const calculatedMonth = method && date ? defaultPaymentMonth(date, method) : null
   const billing = method && date ? billingOf(date, method, paymentMonth) : undefined
   const value = Number(amount.replace(/[^\d]/g, '')) * (refund ? -1 : 1)
   const canSave = value !== 0 && method && date
@@ -192,8 +194,31 @@ export function EntryForm({ data, initial, onClose }: Props) {
           {billing && method?.kind === 'credit' && (
             <p className="hint">
               {formatMD(billing.closingDate)} 締め → <strong>{formatMD(billing.paymentDate)} 引落</strong>
-              {paymentMonth && '（Excelの支払月）'}
+              {paymentMonth && '（指定した支払月）'}
             </p>
+          )}
+          {method?.kind === 'credit' && (
+            <div className="field paste-pm">
+              <span className="field-label">
+                引落月（任意）
+                {paymentMonth && calculatedMonth && paymentMonth !== calculatedMonth && <span className="badge est guess">計算と違う</span>}
+              </span>
+              <div className="paste-pm-row">
+                <input type="month" aria-label="引落月" value={paymentMonth ?? ''} onChange={(e) => setPmEdit(e.target.value)} />
+                {paymentMonth && (
+                  <button type="button" className="link-btn" onClick={() => setPmEdit('')}>
+                    計算に戻す
+                  </button>
+                )}
+              </div>
+              <span className="muted small">
+                {paymentMonth
+                  ? `指定: ${paymentMonth.slice(0, 4)}年${Number(paymentMonth.slice(5))}月払い${calculatedMonth ? `（計算では${calculatedMonth.slice(0, 4)}年${Number(calculatedMonth.slice(5))}月払い）` : ''}`
+                  : calculatedMonth
+                    ? `未指定: 締め日・引落日から計算（${calculatedMonth.slice(0, 4)}年${Number(calculatedMonth.slice(5))}月払い）`
+                    : ''}
+              </span>
+            </div>
           )}
         </div>
 

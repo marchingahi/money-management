@@ -8,8 +8,6 @@
  */
 import { accountOfOutflow, debitAmount, shortageKind } from '../budget'
 import { buildCore } from '../core'
-import { fromYMD, toYMD } from '../dates'
-import { addDays } from 'date-fns'
 import type { AppData } from '../../useData'
 import type { YMD } from '../types'
 
@@ -31,7 +29,7 @@ export interface Snapshot {
   carry: { start: YMD; opening: number; closing: number; accounts: Record<string, [number, number]>; kind: 'transfer' | 'insufficient' | null }[]
   /** 残高がマイナスになる出金（サイクル開始日・口座・日付・その時点の残高） */
   shortages: { cycle: YMD; account: string; date: YMD; balance: number }[]
-  /** 「振替で補う」の初期値（CashflowCard.coverShortage の写し） */
+  /** 「振替で補う」の初期値（本体の `transferNeeds` の結果） */
   transferSuggestions: { cycle: YMD; to: string; from?: string; date: YMD; amount: number }[]
   /** ホームの「今後の引落予定」: [引落日, 支払い方法, 請求額, 口座から引き落とされる額, 確定か, 口座ID] */
   billings: [YMD, string, number, number, boolean, string | null][]
@@ -42,11 +40,11 @@ export interface Snapshot {
 /** 今サイクル・次・次々回の組み立て（コア lib/core.ts から取り出す） */
 export function assemble(data: AppData, today: YMD) {
   const core = buildCore(data, today)
-  return { cycle: core.cycle, incomeCycle: core.incomeCycle, s: core.summary, cycles: core.cycles, flows: core.flows, lead: core.lead, cfs: core.cashflows.slice(core.lead.length), carries: core.carries }
+  return { cycle: core.cycle, incomeCycle: core.incomeCycle, s: core.summary, cycles: core.cycles, flows: core.flows, lead: core.lead, cfs: core.cashflows.slice(core.lead.length), carries: core.carries, needs: core.needs }
 }
 
 export function snapshot(data: AppData, today: YMD): Snapshot {
-  const { s, flows, cfs, carries } = assemble(data, today)
+  const { s, flows, cfs, carries, needs } = assemble(data, today)
   const { accounts, prepayments } = data
 
   const billings = flows
@@ -60,20 +58,13 @@ export function snapshot(data: AppData, today: YMD): Snapshot {
   }
 
   const shortages: Snapshot['shortages'] = []
-  const transferSuggestions: Snapshot['transferSuggestions'] = []
   carries?.forEach((c, i) => {
     for (const a of c.accounts) {
       for (const sh of a.shortages) shortages.push({ cycle: cfs[i].cycle.start, account: a.account.id!, date: sh.date, balance: sh.balance })
-      if (a.shortage) {
-        const list = a.shortages.length ? a.shortages : [a.shortage]
-        const worst = Math.min(...list.map((x) => x.balance))
-        // CashflowCard.coverShortage の写し: 千円単位で切り上げ、引落の前日（今日より前なら今日）、一番余裕のある口座から
-        const donor = c.accounts.filter((x) => x.account.id !== a.account.id).sort((x, y) => y.closing - x.closing)[0]
-        const day = toYMD(addDays(fromYMD(a.shortage.date), -1))
-        transferSuggestions.push({ cycle: cfs[i].cycle.start, to: a.account.id!, from: donor?.account.id, date: day < today ? today : day, amount: Math.ceil(-worst / 1000) * 1000 })
-      }
     }
   })
+  // 「振替で補う」の初期値は、本体の要振替（lib/transferNeeds.ts）から取る（段階2までは画面内の計算の写しを置いていた）
+  const transferSuggestions: Snapshot['transferSuggestions'] = needs.map((n) => ({ cycle: n.cycleStart, to: n.toAccountId, from: n.fromAccountId, date: n.suggestedDate, amount: n.amount }))
 
   return {
     home: {

@@ -9,8 +9,8 @@ import {
   type OutflowItem,
 } from '../lib/budget'
 import type { Core } from '../lib/core'
-import { addDays } from 'date-fns'
-import { cycleRule, formatMD, fromYMD, toYMD, todayYMD, type Cycle } from '../lib/dates'
+import { needFor } from '../lib/transferNeeds'
+import { cycleRule, formatMD, fromYMD, type Cycle } from '../lib/dates'
 import { ledgerFromEvents } from '../lib/ledger'
 import type { Account, Adjustment, ExtraIncome, PaymentMethod, Prepayment, Transaction, Transfer, YMD } from '../lib/types'
 import { yen, type AppData } from '../useData'
@@ -152,18 +152,11 @@ export function CashflowCard({ data, core, onEditTx }: Props) {
   const ledgerAccount = ledgerAccountId ? accounts.find((a) => a.id === ledgerAccountId) : undefined
   const ledger = ledgerAccount ? ledgerFromEvents(ledgerAccount, core.stream) : null
 
-  /** 残高不足を補う振替の初期値: 不足額（千円単位で切り上げ）を、引落の前日（今日より前なら今日）に、一番余裕のある口座から */
-  const coverShortage = (accountId: string, date: YMD, balance: number) => {
-    const donor = carry?.accounts
-      .filter((c) => c.account.id !== accountId)
-      .sort((a, b) => b.closing - a.closing)[0]
-    const day = toYMD(addDays(fromYMD(date), -1))
-    setEditingTransfer({
-      amount: Math.ceil(-balance / 1000) * 1000,
-      toAccountId: accountId,
-      fromAccountId: donor?.account.id,
-      date: day < todayYMD() ? todayYMD() : day,
-    })
+  /** 残高不足を補う振替の初期値は、計算ライブラリ（lib/transferNeeds.ts）から取る */
+  const coverShortage = (accountId: string) => {
+    const need = needFor(core.needs, cf.cycle.start, accountId)
+    if (!need) return
+    setEditingTransfer({ amount: need.amount, toAccountId: need.toAccountId, fromAccountId: need.fromAccountId, date: need.suggestedDate })
   }
 
   return (
@@ -507,7 +500,7 @@ export function CashflowCard({ data, core, onEditTx }: Props) {
               {i === 0 && accounts.length >= 2 && (
                 <button
                   className="link-btn warn-action"
-                  onClick={() => coverShortage(c.account.id!, s.date, worst)}
+                  onClick={() => coverShortage(c.account.id!)}
                 >
                   振替で補う
                 </button>

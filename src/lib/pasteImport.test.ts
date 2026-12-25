@@ -18,6 +18,7 @@ import {
   parseStatement,
   pasteTxId,
   planPaste,
+  rivoBreakdown,
   type PasteDraft,
 } from './pasteImport'
 import { FIXED_CATEGORY, type PaymentMethod, type Transaction } from './types'
@@ -1758,5 +1759,80 @@ describe('ルミネカード「お支払履歴照会」形式', () => {
     expect(p.rows[0]).toMatchObject({ date: '2026-12-13', amount: 2700, beforeDiscount: 3000 })
     expect(detectFormat('2026/12/21\n店\n1回払い\n500円')).toBe('jcb')
     expect(detectFormat('2026/12/21\t店\t\t－\t290円\t\t')).toBe('epos')
+  })
+})
+
+describe('エポスカード「お支払履歴照会」: リボ払いの集計行', () => {
+  const HEADER = 'ご利用年月日\tご利用場所\tご利用内容\tご利用金額　※1\t支払区分\tお支払金額　※2\t備考'
+  const hrow = (d: string, store: string, amount: string) => `${d}\t${store}　\t－\t${amount}\t1回払い\t${amount}\t`
+  // 実例（金額は実例のまま。手数料 8,873円 は 25,000円 に含まれる）
+  const RIVO = 'ショッピング　リボ払いご利用分\t25,000円\tうち手数料　8,873円'
+  const epos = { id: 'epos', name: 'エポスカード', kind: 'credit', closingDay: 27, paymentDay: 27, monthOffset: 1 } as PaymentMethod
+  const plan = (text: string, existing: (Transaction & { id: string })[] = [], month?: string) => {
+    const p = parseStatement(text)
+    return { p, plan: planPaste(buildDrafts(p.rows, existing, [], month), epos, existing, p.newestFirst), drafts: buildDrafts(p.rows, existing, [], month) }
+  }
+
+  it('集計行だけの貼り付けでも、エポス形式として読める（PayPay形式のエラーにならない）', () => {
+    expect(detectFormat(RIVO)).toBe('epos')
+    const p = parseStatement(RIVO)
+    expect(p.format).toBe('epos')
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(1)
+    expect(p.rows[0]).toMatchObject({ amount: 25000, date: '', rivoSummary: { fee: 8873 } })
+    // 手数料は別の明細にせず、メモに残す
+    expect(p.rows[0].store).toContain('リボ')
+    expect(p.rows[0].store).toContain('うち手数料 8,873円')
+  })
+
+  it('明細一覧と一緒に貼り付けても、集計行を読み取る（個別明細の合計 + リボ支払い）', () => {
+    const text = [HEADER, hrow('2026/12/6', '店名M', '1,100円'), hrow('2026/12/3', '店名N', '1,500円'), RIVO].join('\n')
+    const p = parseStatement(text)
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(3)
+    expect(p.rows.filter((r) => r.rivoSummary)).toHaveLength(1)
+    const drafts = buildDrafts(p.rows, [], [], '2027-01')
+    expect(rivoBreakdown(drafts)).toEqual({ normal: 2600, rivo: 25000, total: 27600, hasRivo: true })
+    expect(rivoBreakdown(buildDrafts(parseStatement(hrow('2026/12/6', '店名M', '1,100円')).rows, []))).toBeNull()
+  })
+
+  it('○月払いを選ぶと、日付は選んだ○月払いの1日、○月払いは選んだ月のまま取り込む', () => {
+    const { plan: pl, drafts } = plan(RIVO, [], '2027-01')
+    expect(drafts[0]).toMatchObject({ date: '2027-01-01', paymentMonth: '2027-01', rivo: { fee: 8873 }, dateAuto: true, caution: false })
+    expect(pl.adds).toHaveLength(1)
+    expect(pl.adds[0]).toMatchObject({ date: '2027-01-01', amount: 25000, paymentMonth: '2027-01', methodId: 'epos' })
+    expect(pl.adds[0].memo).toContain('リボ')
+    expect(pl.adds[0].memo).toContain('うち手数料 8,873円')
+    expect(pl.counts.total).toBe(25000)
+    // 手数料は別の明細にならない
+    expect(pl.adds.some((a) => a.amount === 8873)).toBe(false)
+  })
+
+  it('○月払いが選ばれていないと、日付が決まらず取り込めない（入力を確認）', () => {
+    const { plan: pl } = plan(RIVO)
+    expect(pl.adds).toHaveLength(0)
+    expect(pl.counts.invalid).toBe(1)
+  })
+
+  it('日付を確認画面で変えても、同じ支払い方法・○月払い・金額なら、再貼り付けで二重登録しない', () => {
+    const first = plan(RIVO, [], '2027-01')
+    const saved = first.plan.adds.map((a) => ({ ...a, date: '2026-12-20' })) as (Transaction & { id: string })[]
+    const again = plan(RIVO, saved, '2027-01')
+    expect(again.plan.adds).toHaveLength(0)
+    expect(again.plan.counts.duplicate).toBe(1)
+    // 同じ日付・金額の別の明細があっても、「登録済みの可能性」にはせず、キーで判断する
+    const other = plan(RIVO, [{ id: 'x', date: '2027-01-01', amount: 25000, category: 'その他', methodId: 'epos', memo: '別' } as Transaction & { id: string }], '2027-01')
+    expect(other.plan.adds).toHaveLength(1)
+    // ○月払い・金額が違えば、別のリボ支払い
+    expect(plan(RIVO, saved, '2027-02').plan.adds).toHaveLength(1)
+    expect(plan(RIVO.replace('25,000', '30,000'), saved, '2027-01').plan.adds).toHaveLength(1)
+  })
+
+  it('既存のエポス形式・お支払履歴照会形式の読み取りは変わらない', () => {
+    const p = parseStatement([HEADER, hrow('2026/12/6', '店名M', '1,100円')].join('\n'))
+    expect(p.variant).toBe('eposHistory')
+    expect(p.rows).toHaveLength(1)
+    expect(p.rows[0].rivoSummary).toBeUndefined()
+    expect(p.rows[0].date).toBe('2026-12-06')
   })
 })

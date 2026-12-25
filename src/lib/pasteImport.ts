@@ -47,6 +47,8 @@ export interface PasteRow {
   usedAmount?: number
   /** ルミネカードのお支払履歴照会: 今回ご請求額のあとの列（備考・変更受付支払区分・支払方法変更・現地通貨額など）に値があるとき、その内容。確認画面で見せる */
   remark?: string
+  /** エポスカード: お支払履歴照会の「リボ払いご利用分」の集計行（個別の明細ではない。利用日はなく、金額はその月のリボ支払い）。fee は「うち手数料」（金額に含まれる内訳） */
+  rivoSummary?: { fee?: number }
 }
 
 export type PasteFormat = 'paypay' | 'smbc' | 'smbcbill' | 'jcb' | 'aeon' | 'epos' | 'lumine'
@@ -157,6 +159,20 @@ function eposDate(s: string): YMD | undefined {
   return `${y}-${pad(mo)}-${pad(d)}`
 }
 
+/**
+ * エポスカードのお支払履歴照会の集計行: 「ショッピング　リボ払いご利用分　25,000円　うち手数料　8,873円」。
+ * 個別の明細にはない行で、その月のリボ払いの請求額（個別明細の合計に足すと、その月の請求額になる）。手数料は金額に含まれる内訳。
+ */
+const EPOS_RIVO_SUMMARY = /^(.*?リボ払いご利用分)(-?\d+)円(?:うち手数料(\d+)円)?$/
+function eposRivoSummary(raw: string): { label: string; amount: number; fee?: number } | null {
+  const m = squash(raw).match(EPOS_RIVO_SUMMARY)
+  if (!m) return null
+  const cells = raw.split('\t').map((c) => c.trim().replace(/[\s\u3000]+/g, ' '))
+  const label = cells[0] && squash(cells[0]).endsWith('リボ払いご利用分') ? cells[0] : m[1]
+  return { label, amount: Number(m[2]), ...(m[3] != null && { fee: Number(m[3]) }) }
+}
+const yenText = (n: number) => `${n.toLocaleString('ja-JP')}円`
+
 /** エポスカードの明細行（日付・場所・…・「金額円」のタブ区切り）。金額の列の位置は決め打ちせず、「円」で終わる最初の列を使う */
 function eposRow(raw: string): { cells: string[]; amountIdx: number } | null {
   const cells = raw.split('\t')
@@ -252,7 +268,7 @@ export function detectFormat(text: string): PasteFormat {
   )
     return 'smbcbill'
   // エポスカードは、取消明細の備考の次の行が日付だけになることがあり、JCB／JAL と見分けがつかないので、先に判定する
-  if (looksLikeEpos(lines)) return 'epos'
+  if (lines.some((l) => eposRivoSummary(l) != null) || looksLikeEpos(lines)) return 'epos'
   if (looksLikeLumine(lines)) return 'lumine'
   if (lines.some((l) => /^\s*\d{2}\/\d{2}\/\d{2}\t/.test(l))) return 'smbc'
   if (lines.some((l) => JCB_DATE.test(squash(l)))) return 'jcb'
@@ -421,8 +437,24 @@ function parseEpos(text: string): PasteParse {
   const offBill = col('お支払金額', 2)
   const offRemark = col('備考', 3)
   let anyHistoryRow = false
+  let rivoSummaryFound = false
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i]
+    const rv = eposRivoSummary(l.raw)
+    if (rv) {
+      // 集計行: 利用日はない（確認画面で、選んだ○月払いの 1 日を初期値にする）。手数料は別の明細にせず、メモに残す
+      rivoSummaryFound = true
+      rows.push({
+        line: l.line,
+        store: rv.fee != null ? `${rv.label}（うち手数料 ${yenText(rv.fee)}）` : rv.label,
+        baseStore: rv.label,
+        note: '',
+        date: '',
+        amount: rv.amount,
+        rivoSummary: { ...(rv.fee != null && { fee: rv.fee }) },
+      })
+      continue
+    }
     const cells = l.raw.split('\t')
     if (EPOS_HEADER_WORDS.filter((w) => l.raw.includes(w)).length >= 2 && eposRow(l.raw) == null) continue
     const parsed = eposRow(l.raw)
@@ -487,8 +519,9 @@ function parseEpos(text: string): PasteParse {
       ...(detail && { detail }),
     })
   }
-  const newestFirst = rows.length < 2 || rows[0].date >= rows[rows.length - 1].date
-  return { format: 'epos', rows, unparsed, newestFirst, ...(anyHistoryRow && { variant: 'eposHistory' as const }) }
+  const dated = rows.filter((r) => r.date !== '')
+  const newestFirst = dated.length < 2 || dated[0].date >= dated[dated.length - 1].date
+  return { format: 'epos', rows, unparsed, newestFirst, ...((anyHistoryRow || rivoSummaryFound) && { variant: 'eposHistory' as const }) }
 }
 
 /**
@@ -814,6 +847,10 @@ export interface PasteDraft {
   usedAmount?: number
   /** ルミネカードのお支払履歴照会: 備考・変更受付支払区分・支払方法変更などの内容 */
   remark?: string
+  /** エポスカードのリボ払いの集計行（リボ支払い）。fee は金額に含まれる「うち手数料」 */
+  rivo?: { fee?: number }
+  /** 利用日が、選んだ○月払いの 1 日の初期値のまま（○月払いを変えたら、日付もそれに合わせる） */
+  dateAuto?: boolean
 }
 
 /** 支払区分が 1回払い 以外（空欄は通常の扱い） */
@@ -856,7 +893,7 @@ export function buildDrafts(
       line: r.line,
       store: r.store,
       note: r.note,
-      date: r.date,
+      date: r.rivoSummary ? (paymentMonth ? `${paymentMonth}-01` : '') : r.date,
       amountText: String(r.amount),
       category: ruleCategory ?? (guess && guess !== FIXED_CATEGORY ? guess : UNCATEGORIZED),
       categoryGuessed: guess != null && guess !== FIXED_CATEGORY,
@@ -881,6 +918,7 @@ export function buildDrafts(
       ...(r.overseas && { overseas: r.overseas }),
       ...(r.usedAmount != null && { usedAmount: r.usedAmount }),
       ...(r.remark && { remark: r.remark }),
+      ...(r.rivoSummary && { rivo: r.rivoSummary, dateAuto: true }),
       caution: isInstallment(r.payType),
       // 分割・リボなどは、月ごとの請求額と違うことがあるので、確認して選ぶまで取り込まない
       ...(isInstallment(r.payType) && { include: false }),
@@ -898,7 +936,7 @@ export function buildDrafts(
     for (const t of c.txs) {
       const d = tentative.get(t)
       // 分類ルールに一致した明細（除外・カテゴリを含む）は、ルールの判断を優先し、連続した同額の候補では固定費にしない
-      if (d && !d.fixed && !d.excluded && d.reasons.length === 0) {
+      if (d && !d.fixed && !d.excluded && !d.rivo && d.reasons.length === 0) {
         d.fixed = true
         d.fixedGuessed = true
       }
@@ -1037,12 +1075,14 @@ export function resolveDrafts(
   for (const i of order) {
     const d = drafts[i]
     const amount = draftAmount(d)
-    const valid = amount != null && amount !== 0 && storeKey(keyStore(d)) !== '' && /^\d{4}-\d{2}-\d{2}$/.test(d.date)
+    // リボ支払いの集計行は、○月払いが必要（日付は確認画面で変えられるので、キーには使わない）
+    const valid = amount != null && amount !== 0 && storeKey(keyStore(d)) !== '' && /^\d{4}-\d{2}-\d{2}$/.test(d.date) && (!d.rivo || !!d.paymentMonth)
     if (!valid) {
       out[i] = { status: 'invalid', importKey: '', willAdd: false }
       continue
     }
-    const base = pasteKeyBase(methodId, d.date, keyStore(d), amount)
+    // リボ支払いは、同じ支払い方法・○月払い・金額なら同じ明細（日付・メモを直しても、貼り直しで二重にならない）
+    const base = d.rivo ? `${PASTE_KEY_PREFIX}${methodId}|rivo|${d.paymentMonth}|${amount}` : pasteKeyBase(methodId, d.date, keyStore(d), amount)
     const n = (seen.get(base) ?? 0) + 1
     seen.set(base, n)
     const importKey = `${base}#${n}`
@@ -1051,7 +1091,7 @@ export function resolveDrafts(
       out[i] = { status: 'duplicate', importKey, match: dup, willAdd: false }
       continue
     }
-    const candidate = (loose.get(`${d.date}|${amount}`) ?? []).find((t) => !claimed.has(t.id))
+    const candidate = d.rivo ? undefined : (loose.get(`${d.date}|${amount}`) ?? []).find((t) => !claimed.has(t.id))
     if (candidate) {
       claimed.add(candidate.id)
       const patch: Partial<Transaction> = {}
@@ -1133,4 +1173,14 @@ export function planPaste(
     })
   })
   return { resolutions, adds, updates, counts }
+}
+
+/** 確認画面の合計: 個別明細の合計 + リボ支払い（集計行）= その月の請求額。取り込むかどうかにかかわらず、読み取った内容の合計 */
+export function rivoBreakdown(drafts: PasteDraft[]): { normal: number; rivo: number; total: number; hasRivo: boolean } | null {
+  const rivoDrafts = drafts.filter((d) => d.rivo)
+  if (rivoDrafts.length === 0) return null
+  const sum = (l: PasteDraft[]) => l.reduce((s, d) => s + (draftAmount(d) ?? 0), 0)
+  const normal = sum(drafts.filter((d) => !d.rivo))
+  const rivo = sum(rivoDrafts)
+  return { normal, rivo, total: normal + rivo, hasRivo: true }
 }

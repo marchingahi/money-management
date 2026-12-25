@@ -17,6 +17,7 @@ import {
   parseStatement,
   paymentMonthInfo,
   reclassifyDrafts,
+  rivoBreakdown,
   planPaste,
   type DraftStatus,
   type PasteDraft,
@@ -312,6 +313,16 @@ export function PasteImport({ data }: Props) {
             </p>
           )}
 
+          {(() => {
+            const b = rivoBreakdown(drafts)
+            return (
+              b && (
+                <p className="muted small" role="status">
+                  個別明細の合計 {yen(b.normal)}＋リボ支払い {yen(b.rivo)}＝その月の請求額 {yen(b.total)}
+                </p>
+              )
+            )
+          })()}
           <dl className="breakdown import-plan">
             <div>
               <dt>新しく取り込む</dt>
@@ -439,6 +450,7 @@ export function PasteImport({ data }: Props) {
                       {refund && <span className="badge neg-badge">返金・マイナス</span>}
                       {isOtherCard(d.card) && <span className="badge est">{parsed.format === 'aeon' ? '利用者' : 'カード'}: {d.card}</span>}
                       {isInstallment(d.payType) && <span className="badge est">{d.payType}</span>}
+                      {d.rivo && <span className="badge est">リボ支払い{d.rivo.fee != null && `（うち手数料 ${yen(d.rivo.fee)}）`}</span>}
                       {d.cancelDate && <span className="badge neg-badge">取消日: {formatMD(d.cancelDate).replace(/\(.\)$/, '')}</span>}
                       {d.beforeDiscount != null && amount != null && (
                         <span className="badge est">
@@ -478,14 +490,21 @@ export function PasteImport({ data }: Props) {
                     </p>
                   )}
 
+                  {d.rivo && (
+                    <p className={d.paymentMonth ? 'muted small' : 'cf-warn'}>
+                      {d.paymentMonth
+                        ? `リボ支払い: その月のリボ払いの請求額です${d.rivo.fee != null ? `（手数料 ${yen(d.rivo.fee)} を含みます。別の明細にはせず、メモに残します）` : ''}。${monthLabel(d.paymentMonth)}払いとして取り込みます。年間計画のリボ予測の代わりに、この金額を数えます。`
+                        : '○月払いを選んでください（リボ支払いは、○月払いが決まらないと取り込めません）。'}
+                    </p>
+                  )}
                   <label className="field">
                     <span className="field-label">店名（メモ）</span>
                     <input value={d.store} onChange={(e) => patch(d.id, { store: e.target.value })} disabled={r.status === 'duplicate'} />
                   </label>
                   <div className="row2">
                     <label className="field">
-                      <span className="field-label">利用日</span>
-                      <input type="date" value={d.date} onChange={(e) => patch(d.id, { date: e.target.value })} disabled={r.status === 'duplicate'} />
+                      <span className="field-label">{d.rivo ? '日付（利用日はありません。○月払いの1日が初期値）' : '利用日'}</span>
+                      <input type="date" value={d.date} onChange={(e) => patch(d.id, { date: e.target.value, dateAuto: false })} disabled={r.status === 'duplicate'} />
                     </label>
                     <label className="field">
                       <span className="field-label">金額（円）</span>
@@ -562,7 +581,7 @@ export function PasteImport({ data }: Props) {
                   {d.source === 'manual' && <p className="muted small paste-reason">確認画面で直した内容を優先します（ルールで上書きしません）</p>}
 
                   {isCredit && (
-                    <PaymentMonthField d={d} method={method} locked={r.status === 'duplicate'} onChange={(pm) => patch(d.id, { paymentMonth: pm, ...(pm == null && { fillPaymentMonth: false }) })} />
+                    <PaymentMonthField d={d} method={method} locked={r.status === 'duplicate'} onChange={(pm) => patch(d.id, { paymentMonth: pm, ...(pm == null && { fillPaymentMonth: false }), ...(d.rivo && d.dateAuto && pm && { date: `${pm}-01` }) })} />
                   )}
 
                   {r.status === 'maybe' && r.match && (

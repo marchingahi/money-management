@@ -11,6 +11,7 @@ import { yen, type AppData } from '../useData'
 import { CardPresetSheet } from './CardPresetSheet'
 import { DaySelect, NumInput, TextInput } from './inputs'
 import { BulkDelete } from './BulkDelete'
+import { PrepaymentMigrationNote } from './PrepaymentMigrationNote'
 import { RulesSection } from './RulesSection'
 import { useDemo } from '../demoMode'
 import { dataNote, formatHistoryDate } from '../lib/uiText'
@@ -767,6 +768,7 @@ export function SettingsView({ data, onGoto }: { data: AppData; onGoto?: (tab: '
             </button>
           </div>
           {message && <p className="hint">{message}</p>}
+          <PrepaymentMigrationNote data={data} />
           <BulkDelete data={data} />
           <p className="muted small moved-note">
             明細の取り込み（Excel・貼り付け）は

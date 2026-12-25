@@ -181,6 +181,8 @@ input, select { width: 100%; min-height: 44px; padding: 9px 10px; border: 1px so
 .bulk-delete h3 { font-size: 15px; margin-bottom: 4px; }
 .bulk-delete .btn { margin-top: 12px; }
 .moved-note { margin-top: 14px; line-height: 1.8; }
+.hist-actions { display: flex; gap: 14px; flex: none; align-items: center; }
+.balance-history .list li { gap: 10px; }
 
 /* ホームの最初の3数字 */
 .key-numbers { display: flex; flex-direction: column; gap: 16px; }

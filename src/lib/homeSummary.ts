@@ -27,10 +27,11 @@
  * これからの普段の支出（食費など、まだ記録していない支出）は含まない。それを使える額として見るのが、この数字。
  */
 import { addDays } from 'date-fns'
+import { latestSnapshot } from './balanceHistory'
 import { accountOfOutflow, debitAmount, isSettled, type AccountEvent, type EventKind, type Outflow } from './budget'
 import { flattenStream, type Core } from './core'
 import { daysBetween, fromYMD, toYMD } from './dates'
-import type { Account, Prepayment, YMD } from './types'
+import type { Account, BalanceSnapshot, Prepayment, YMD } from './types'
 
 /**
  * 残高入力が古いとみなす日数。残高を確認してから 7 日を超えたら警告する。
@@ -55,11 +56,13 @@ export interface BalanceFreshness {
   accounts: { accountId: string; name: string; date: YMD; days: number }[]
 }
 
-/** 残高確認日。残高を入力した口座がなければ null */
-export function balanceFreshness(accounts: Account[], today: YMD): BalanceFreshness | null {
+/** 残高確認日（口座残高の履歴の、口座ごとの最新の確認日）。残高を入力した口座がなければ null */
+export function balanceFreshness(accounts: Account[], today: YMD, snapshots: BalanceSnapshot[] = []): BalanceFreshness | null {
   const tracked = accounts
-    .filter((a) => a.balance != null && a.balanceDate)
-    .map((a) => ({ accountId: a.id!, name: a.name, date: a.balanceDate!, days: daysBetween(a.balanceDate!, today) }))
+    .flatMap((a) => {
+      const latest = latestSnapshot(a, snapshots)
+      return latest ? [{ accountId: a.id!, name: a.name, date: latest.date, days: daysBetween(latest.date, today) }] : []
+    })
     .sort((a, b) => a.date.localeCompare(b.date) || a.accountId.localeCompare(b.accountId))
   if (!tracked.length) return null
   const oldest = tracked[0]

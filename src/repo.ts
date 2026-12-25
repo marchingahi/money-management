@@ -1,5 +1,7 @@
 import { asRecords, db, tableOf, TABLES, type AnyRecord, type Records, type TableName } from './db'
 import { isDemo, noticeDemo } from './demoMode'
+import { missingLegacySnapshots } from './lib/balanceHistory'
+import { migratePrepaymentKeys } from './lib/prepaymentMigration'
 import type { DataSet } from './lib/legacy'
 
 /*
@@ -69,9 +71,9 @@ async function remove(table: TableName, id: string) {
 async function replaceAll(data: DataSet) {
   if (blocked()) return
   const t = touched()
-  await db.transaction('rw', TABLES.map(tableOf), async () => {
+  await db.transaction('rw', [...TABLES.map(tableOf), db.meta], async () => {
     for (const name of TABLES) {
-      const incoming = asRecords(data[name])
+      const incoming = asRecords(data[name] ?? [])
       const keep = new Set(incoming.map((r) => r.id))
       const existing = await tableOf(name).toArray()
       const tombstones = existing
@@ -79,6 +81,16 @@ async function replaceAll(data: DataSet) {
         .map((r) => ({ id: r.id, deleted: 1 as const, ...t }))
       await tableOf(name).bulkPut([...tombstones, ...incoming.map((r) => ({ ...r, id: r.id ?? newId(), ...t }))])
     }
+    // 以前のバックアップ（残高の履歴がない・事前支払いのキーが以前の形式）を復元したときも、アップグレードのときと同じ移行をする
+    const accounts = (data.accounts ?? []).filter((a): a is typeof a & { id: string } => a.id != null)
+    const missing = missingLegacySnapshots(accounts, data.balanceSnapshots ?? [])
+    if (missing.length) await db.balanceSnapshots.bulkPut(missing.map((m) => ({ ...m, ...t })))
+    const migration = migratePrepaymentKeys(
+      (data.prepayments ?? []).filter((p): p is typeof p & { id: string } => p.id != null),
+      data.methods ?? [],
+    )
+    for (const u of migration.updated) await db.prepayments.update(u.id, { billKey: u.billKey, ...t })
+    await db.meta.put({ key: 'prepaymentMigration', value: { at: new Date().toISOString(), migrated: migration.updated.length, unresolved: migration.unresolved } })
   })
   notify()
 }

@@ -20,7 +20,7 @@ export function HomeKeyNumbers({ data, core }: Props) {
   const today = core.today
   const [showCalc, setShowCalc] = useState(false)
   const cash = cashAvailable(core, accounts, today)
-  const fresh = balanceFreshness(accounts, today)
+  const fresh = balanceFreshness(accounts, today, data.balanceSnapshots)
   const debits = upcomingDebits(core, accounts, prepayments, 3)
   const future = futurePayments(core, prepayments, today)
   const accountName = (id?: string) => accounts.find((a) => a.id === id)?.name

@@ -1,6 +1,6 @@
 import { bonusEstimatesFor, fundsCycle, isBonusEstimate } from './bonus'
 import { methodAccountAt } from './methodAccount'
-import { latePosting, outflowKeyOf, resolveDates } from './resolveDates'
+import { billKeyMatches, billKeyOf, latePosting, outflowKeyOf, resolveDates } from './resolveDates'
 import { plannedStatuses, remainingOf, type PlannedStatus } from './planned'
 import { cycleRule, daysBetween, dayWithinCycle, shiftCycle, type Cycle } from './dates'
 import { FIXED_CATEGORY, type Account, type Adjustment, type ExtraIncome, type Prepayment, type PlannedExpense, type Transfer, type FixedCost, type Income, type Member, type PaymentMethod, type Settings, type Transaction, type YMD } from './types'
@@ -58,6 +58,8 @@ export interface CommittedBilling {
   paymentDate: YMD
   /** 口座を指定した固定費の請求は、支払い方法の口座と別の請求（出金）なので、その口座（`outflowKey` と同じ区別） */
   accountId?: string
+  /** 名目の○月払い（クレジット）。事前支払いの結び付けに使う */
+  nominalMonth?: string | null
   amount: number
 }
 
@@ -79,18 +81,19 @@ export function committedBillings(
   for (const t of txs) {
     const method = byId.get(t.methodId)
     if (!method || method.kind !== 'credit' || t.plannedId != null || t.date >= cycle.start) continue
-    const paymentDate = resolveDates(t.date, method, { paymentMonth: t.paymentMonth }).paymentDate
+    const resolved = resolveDates(t.date, method, { paymentMonth: t.paymentMonth })
+    const paymentDate = resolved.paymentDate
     if (!inCycle(paymentDate, incomeCycle)) continue
     // 出金（outflows）と同じ区別: 口座を指定した固定費は、同じカード・同じ引落日でも別の請求
     const accountId = (t.fixedCostId ? fixedById.get(t.fixedCostId)?.accountId : undefined) || undefined
     const key = `${method.id}|${paymentDate}|${accountId ?? ''}`
-    const g = groups.get(key) ?? { method, paymentDate, ...(accountId && { accountId }), amount: 0 }
+    const g = groups.get(key) ?? { method, paymentDate, ...(accountId && { accountId }), nominalMonth: resolved.nominalMonth, amount: 0 }
     g.amount += t.amount
     groups.set(key, g)
   }
   // 事前に支払い済みの分は、引落がなくなるので差し引く
   for (const g of groups.values()) {
-    const paid = prepayments.filter((p) => p.billKey === outflowKeyOf(g.method.id, g.paymentDate, g.accountId)).reduce((s, p) => s + p.amount, 0)
+    const paid = prepayments.filter((p) => billKeyMatches(p.billKey, g.method.id, g.nominalMonth, g.paymentDate, g.accountId)).reduce((s, p) => s + p.amount, 0)
     g.amount = Math.max(g.amount - paid, 0)
   }
   return [...groups.values()]
@@ -221,6 +224,8 @@ export interface Outflow {
   method: PaymentMethod
   /** 出金日。クレジットは引落日、それ以外は利用日 */
   paymentDate: YMD
+  /** 名目の○月払い（クレジット。それ以外は null）。事前支払いを請求に結び付ける安定したキーの元 */
+  nominalMonth?: string | null
   closingDate: YMD
   amount: number
   /** 金額が確定しているか（クレジットは締め日を過ぎたか） */
@@ -244,13 +249,19 @@ export function outflowLabel(o: Outflow): string {
 
 /** 請求（出金）のうち、事前に支払い済みの額（`Prepayment.billKey` が一致するものの合計） */
 export const prepaidFor = (o: Outflow, prepayments: Prepayment[]) =>
-  prepayments.filter((p) => p.billKey === outflowKey(o)).reduce((s, p) => s + p.amount, 0)
+  prepayments.filter((p) => billKeyMatchesOutflow(p.billKey, o)).reduce((s, p) => s + p.amount, 0)
 
 /** 口座から実際に引き落とされる額（請求額 − 事前に支払い済みの額。請求が増えた分は引き落とされる。マイナスにはしない） */
 export const debitAmount = (o: Outflow, prepayments: Prepayment[]) => Math.max(o.amount - prepaidFor(o, prepayments), 0)
 
 /** 出金（支払い方法 × 出金日 × 口座の指定）を区別するキー。残高入力日の反映済み指定にも使う */
 export const outflowKey = (o: Outflow) => outflowKeyOf(o.method.id, o.paymentDate, o.accountId)
+
+/** 請求の安定キー（事前支払いの `billKey` に保存する）。クレジットは支払い方法 × 名目の○月払い（口座指定は区別）。引落日が動いても変わらない */
+export const billKey = (o: Outflow) => billKeyOf(o.method.id, o.nominalMonth, o.paymentDate, o.accountId)
+
+/** 事前支払いの `billKey` が、この出金のものか（新しいキーと、以前の形式のキーのどちらでも） */
+export const billKeyMatchesOutflow = (key: string, o: Outflow) => billKeyMatches(key, o.method.id, o.nominalMonth, o.paymentDate, o.accountId)
 export type UpcomingBilling = Outflow
 
 /**
@@ -281,11 +292,12 @@ export function outflows(
     const method = byId.get(methodId)
     if (!method) return
     // 日付の解決は resolveDates に集約（口座指定の固定費は、クレジット以外でも休業日なら翌営業日）
-    const { closingDate, paymentDate } = resolveDates(date, method, { paymentMonth, accountId })
+    const { closingDate, paymentDate, nominalMonth } = resolveDates(date, method, { paymentMonth, accountId })
     const key = `${methodId}|${paymentDate}|${accountId ?? ''}`
     const g = groups.get(key) ?? {
       method,
       paymentDate,
+      nominalMonth,
       closingDate,
       amount: 0,
       confirmed: method.kind !== 'credit' || closingDate < today,

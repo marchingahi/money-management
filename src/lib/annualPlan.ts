@@ -1,6 +1,8 @@
-import { cashflowFor, inCycle, type CycleCashflow } from './budget'
+import { addDays } from 'date-fns'
+import { balanceOn } from './balanceHistory'
+import { cashflowFor, cycleEvents, inCycle, type CycleCashflow, type Outflow } from './budget'
 import { buildFlows } from './core'
-import { cycleInMonth, cycleOf, cycleRule, shiftCycle, type Cycle } from './dates'
+import { cycleInMonth, cycleOf, cycleRule, fromYMD, shiftCycle, toYMD, type Cycle } from './dates'
 import { paymentDateOfMonth } from './resolveDates'
 import type { PaymentMethod, YMD } from './types'
 import type { AppData } from '../useData'
@@ -111,12 +113,26 @@ export interface PlanRow {
   cashflow: CycleCashflow
 }
 
+/** 年初時点の口座残高から求めた年の初めの繰越 */
+export interface AutoOpening {
+  /** 全口座の合計 */
+  amount: number
+  /** 年初（最初の給料サイクルの開始日の前日の終わり） */
+  date: YMD
+  accounts: { accountId: string; name: string; amount: number; snapshotDate: YMD }[]
+}
+
 export interface AnnualPlan {
   year: number
   rows: PlanRow[]
   /** カード支払予測の列にする支払い方法（クレジット） */
   cardMethods: PaymentMethod[]
+  /** 年の初めの繰越（使う値）。手入力があればそれ、なければ口座残高から求められるときだけその値、どちらもなければ 0 */
   opening: { actual: number; excl: number }
+  /** 繰越の元: manual=手入力 / auto=年初時点の口座残高 / none=分からないので 0（手入力を促す） */
+  openingSource: 'manual' | 'auto' | 'none'
+  /** 年初時点の口座残高から求めた繰越（分かるときだけ。手入力があっても参考に返す） */
+  autoOpening: AutoOpening | null
   summary: { income: number; payments: number; oneoff: number; closingActual: number; closingExcl: number }
 }
 
@@ -156,6 +172,27 @@ export function rivoSchedule(method: PaymentMethod): RivoPayment[] {
   return out
 }
 
+/**
+ * 年初時点の口座残高から、年の初めの繰越を求める。分からなければ null。
+ * 年初 = 最初の給料サイクルの開始日の前日の終わり。全口座について、年初の前後 `OPENING_TOLERANCE_DAYS` 日以内の
+ * 残高の履歴があり、そこから年初までの入出金イベントを足し引きして求める（履歴の最新＝現在の残高をそのまま使わない）。
+ * 口座がない、または 1 つでも年初の近くの履歴がない口座があれば、分からない（手入力）。
+ */
+function openingFromBalances(data: AppData, first: Cycle, rule: ReturnType<typeof cycleRule>, flows: Outflow[]): AutoOpening | null {
+  const { accounts, balanceSnapshots, settings, members, incomes, extraIncomes, transfers, adjustments, prepayments } = data
+  if (accounts.length === 0) return null
+  const date = toYMD(addDays(fromYMD(first.start), -1))
+  const cycles = [shiftCycle(first, -1, rule), first]
+  const events = cycles.flatMap((c) => cycleEvents(cashflowFor(c, members, incomes, flows, settings, extraIncomes), accounts, settings, transfers, adjustments, prepayments))
+  const parts: AutoOpening['accounts'] = []
+  for (const a of accounts) {
+    const b = balanceOn(a, date, balanceSnapshots, events)
+    if (!b) return null
+    parts.push({ accountId: a.id!, name: a.name, amount: b.amount, snapshotDate: b.snapshotDate })
+  }
+  return { amount: parts.reduce((s, p) => s + p.amount, 0), date, accounts: parts }
+}
+
 export function buildAnnualPlan(data: AppData, year: number, today: YMD): AnnualPlan {
   const { settings, members, incomes, methods, extraIncomes } = data
   const rule = cycleRule(settings)
@@ -192,7 +229,11 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
   const cardMethods = methods.filter((m) => m.kind === 'credit' && !m.virtual)
   const recent = [1, 2, 3].map((n) => shiftCycle(current, -n, rule))
   const overrides = settings.annualPlan?.cardOverrides ?? {}
-  const opening = settings.annualPlan?.openings?.[String(year)] ?? { actual: 0, excl: 0 }
+  // 年の初めの繰越: 手入力があればそれを使う。なければ、年初時点の口座残高が分かるときだけ自動で求める（現在の残高をそのまま使わない）
+  const manual = settings.annualPlan?.openings?.[String(year)]
+  const autoOpening = openingFromBalances(data, cyclesOfYear[0].cycle, rule, flows)
+  const opening = manual ?? (autoOpening ? { actual: autoOpening.amount, excl: autoOpening.amount } : { actual: 0, excl: 0 })
+  const openingSource: AnnualPlan['openingSource'] = manual ? 'manual' : autoOpening ? 'auto' : 'none'
 
   let carryActual = opening.actual
   let carryExcl = opening.excl
@@ -330,6 +371,8 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
     rows,
     cardMethods,
     opening,
+    openingSource,
+    autoOpening,
     summary: {
       income: sumRows((r) => r.income),
       payments: sumRows((r) => r.total),

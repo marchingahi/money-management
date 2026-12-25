@@ -1,5 +1,6 @@
 import { billingOf } from './billing'
 import { bonusEstimatesFor, fundsCycle } from './bonus'
+import { methodAccountAt } from './methodAccount'
 import { plannedStatuses, remainingOf, type PlannedStatus } from './planned'
 import { cycleOf, cycleRule, daysBetween, dayWithinCycle, fromYMD, nextBusinessDay, shiftCycle, toYMD, type Cycle } from './dates'
 import { FIXED_CATEGORY, type Account, type Adjustment, type ExtraIncome, type Prepayment, type PlannedExpense, type Transfer, type FixedCost, type Income, type Member, type PaymentMethod, type Settings, type Transaction, type YMD } from './types'
@@ -436,7 +437,7 @@ export function accountResolver(accounts: Account[]) {
 
 /** 出金が引き落とされる口座。固定費で指定した口座、なければ支払い方法の口座（口座を使わない場合は undefined） */
 export function accountOfOutflow(o: Outflow, accounts: Account[]): Account | undefined {
-  const id = accountResolver(accounts)(o.accountId ?? o.method.accountId)
+  const id = accountResolver(accounts)(o.accountId ?? methodAccountAt(o.method, o.paymentDate))
   return accounts.find((a) => a.id === id)
 }
 
@@ -483,7 +484,7 @@ export function cycleEvents(
         amount: -debitAmount(o, prepayments),
         label: outflowLabel(o),
       },
-      o.accountId ?? o.method.accountId,
+      o.accountId ?? methodAccountAt(o.method, o.paymentDate),
     )
   }
   push(

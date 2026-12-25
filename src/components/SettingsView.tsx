@@ -5,7 +5,8 @@ import { newMember, seedDataSet } from '../lib/seed'
 import { repo } from '../repo'
 import { expectedTakeHome, NO_ACCOUNT } from '../lib/budget'
 import { cycleInMonth, cycleRule, formatMD, todayYMD } from '../lib/dates'
-import { KIND_LABEL, type Account, type Bonus, type MethodKind, type PayType } from '../lib/types'
+import { changeMethodAccount, methodAccountAt, removeMethodAccountChange } from '../lib/methodAccount'
+import { KIND_LABEL, type Account, type Bonus, type PaymentMethod, type MethodKind, type PayType } from '../lib/types'
 import { dayLabel, yen, type AppData } from '../useData'
 import { CardPresetSheet } from './CardPresetSheet'
 import { ImportSheet } from './ImportSheet'
@@ -194,6 +195,95 @@ function BonusSettings({ bonuses, onChange }: { bonuses: Bonus[]; onChange: (nex
   )
 }
 
+/**
+ * 支払い方法の引落口座（現金などは「支払う口座」）。
+ * 口座を変えるときは、変更日を指定でき、その日以降の引落（支払い）から新しい口座にする。過去の引落は、変更前の口座のまま。
+ */
+function MethodAccountField({
+  method,
+  accounts,
+  accountName,
+  onChange,
+}: {
+  method: PaymentMethod & { id: string }
+  accounts: (Account & { id: string })[]
+  accountName: (explicit?: string) => string
+  onChange: (changes: Partial<PaymentMethod>) => void
+}) {
+  const today = todayYMD()
+  // 今日の時点で使う口座を表示する（これからの変更日の分は、履歴に出る）
+  const current = methodAccountAt(method, today)
+  const [pending, setPending] = useState<{ id: string | undefined } | null>(null)
+  const [mode, setMode] = useState<'from' | 'all'>('from')
+  const [from, setFrom] = useState(today)
+  const history = [...(method.accountHistory ?? [])].sort((a, b) => a.from.localeCompare(b.from))
+  const label = method.kind === 'credit' ? '引落口座' : '支払う口座'
+
+  const confirmChange = () => {
+    if (!pending) return
+    onChange(changeMethodAccount(method, pending.id, mode === 'from' ? from : null))
+    setPending(null)
+  }
+
+  return (
+    <div className="method-account">
+      <label>
+        {label}
+        <AccountSelect
+          accounts={accounts}
+          value={pending ? pending.id : current}
+          allowNone={method.kind !== 'credit'}
+          onChange={(v) => (v === current ? setPending(null) : setPending({ id: v }))}
+        />
+      </label>
+      {pending && (
+        <div className="cf-warn">
+          <p>
+            {label}を「{accountName(pending.id)}」に変えます。いつの{method.kind === 'credit' ? '引落' : '支払い'}から変えますか？
+          </p>
+          <div className="chips" role="tablist" aria-label="変更の範囲">
+            <button className={`chip ${mode === 'from' ? 'on' : ''}`} onClick={() => setMode('from')}>
+              この日以降から
+            </button>
+            <button className={`chip ${mode === 'all' ? 'on' : ''}`} onClick={() => setMode('all')}>
+              過去も含めてすべて
+            </button>
+          </div>
+          {mode === 'from' ? (
+            <label>
+              変更日（この日以降の{method.kind === 'credit' ? '引落日' : '支払い'}から新しい口座）
+              <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+            </label>
+          ) : (
+            <p className="muted small">過去の引落・支払いも、新しい口座で計算し直します。これまでの変更日の履歴は消えます。</p>
+          )}
+          <div className="btn-row">
+            <button className="btn primary" disabled={mode === 'from' && !from} onClick={confirmChange}>
+              変更する
+            </button>
+            <button className="btn" onClick={() => setPending(null)}>
+              やめる
+            </button>
+          </div>
+        </div>
+      )}
+      {history.length > 0 && (
+        <ul className="muted small method-account-history">
+          <li>最初: {accountName(method.accountId)}</li>
+          {history.map((h) => (
+            <li key={h.from}>
+              {formatMD(h.from).replace(/\(.\)$/, '')}以降: {accountName(h.accountId)}
+              <button className="link-btn danger" onClick={() => onChange(removeMethodAccountChange(method, h.from))}>
+                取り消す
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 /** 口座の選択。未指定は「最初の口座」として扱う */
 function AccountSelect({
   accounts,
@@ -233,6 +323,12 @@ export function SettingsView({ data }: { data: AppData }) {
   /** 口座の指定を、設定画面に表示する口座名にする（未指定は最初の口座） */
   const accountName = (explicit?: string) =>
     explicit === NO_ACCOUNT ? '口座を使わない' : (accounts.find((a) => a.id === explicit) ?? accounts[0])?.name ?? '未指定'
+
+  /** 固定費の支払い方法の、今日の時点の引落口座の指定 */
+  const fixedMethodAccount = (methodId: string) => {
+    const m = methods.find((x) => x.id === methodId)
+    return m ? methodAccountAt(m, todayYMD()) : undefined
+  }
 
   const deleteMethod = async (id: string) => {
     const used =
@@ -575,15 +671,12 @@ export function SettingsView({ data }: { data: AppData }) {
                         </select>
                       </label>
                       {accounts.length > 0 && (
-                        <label>
-                          {m.kind === 'credit' ? '引落口座' : '支払う口座'}
-                          <AccountSelect
-                            accounts={accounts}
-                            value={m.accountId}
-                            allowNone={m.kind !== 'credit'}
-                            onChange={(v) => repo.update('methods', m.id, { accountId: v })}
-                          />
-                        </label>
+                        <MethodAccountField
+                          method={m}
+                          accounts={accounts}
+                          accountName={accountName}
+                          onChange={(changes) => repo.update('methods', m.id, changes)}
+                        />
                       )}
                       {m.kind === 'credit' && (
                         <>
@@ -675,7 +768,7 @@ export function SettingsView({ data }: { data: AppData }) {
                     value={f.accountId ?? ''}
                     onChange={(e) => repo.update('fixedCosts', f.id, { accountId: e.target.value || undefined })}
                   >
-                    <option value="">支払い方法に従う（{accountName(methods.find((m) => m.id === f.methodId)?.accountId)}）</option>
+                    <option value="">支払い方法に従う（{accountName(fixedMethodAccount(f.methodId))}）</option>
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name}

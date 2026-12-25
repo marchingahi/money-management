@@ -16,6 +16,7 @@ import {
   looksLikeRefund,
   parseStatement,
   paymentMonthInfo,
+  reclassifyDrafts,
   planPaste,
   type DraftStatus,
   type PasteDraft,
@@ -206,6 +207,12 @@ export function PasteImport({ data }: Props) {
     const list: string[] = [...new Set([UNCATEGORIZED, ...CATEGORIES, ...ruleCategories])]
     return list.includes(current) ? list : [...list, current]
   }
+  // 取り込み先を変えたら、支払い方法の条件がある分類ルールも含めて、分類をやり直す（手で直した明細は守る）
+  const changeMethod = (id: string) => {
+    setMethodId(id)
+    if (!parsed) return
+    setDrafts((ds) => reclassifyDrafts(ds, data.transactions, data.settings.fixedIgnored ?? [], { rules: data.settings.classRules, fixedCosts: data.fixedCosts, method: methods.find((m) => m.id === id) }))
+  }
   const [ruleFor, setRuleFor] = useState<Partial<ClassRule> | null>(null)
   // この店名のルールを作る（店名・カテゴリ・固定費・経常／一時を初期値に入れる）
   const ruleFrom = (d: PasteDraft): Partial<ClassRule> => ({
@@ -269,7 +276,7 @@ export function PasteImport({ data }: Props) {
           </p>
           <label className="field">
             <span className="field-label">支払い方法（取り込み先）</span>
-            <select value={methodId} onChange={(e) => setMethodId(e.target.value)} disabled={saving}>
+            <select value={methodId} onChange={(e) => changeMethod(e.target.value)} disabled={saving}>
               {methods.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
@@ -507,7 +514,7 @@ export function PasteImport({ data }: Props) {
                   <div className="row2">
                     <label className="field">
                       <span className="field-label">経常／一時</span>
-                      <select value={d.nature} disabled={r.status === 'duplicate'} onChange={(e) => patch(d.id, { nature: e.target.value as PasteDraft['nature'] })}>
+                      <select value={d.nature} disabled={r.status === 'duplicate'} onChange={(e) => patch(d.id, { nature: e.target.value as PasteDraft['nature'], natureManual: true })}>
                         <option value="regular">経常</option>
                         <option value="oneoff">一時</option>
                       </select>

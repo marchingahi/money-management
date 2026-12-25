@@ -544,6 +544,8 @@ export interface PasteDraft {
   caution: boolean
   /** 経常か一時か（分類ルールで決まる。確認画面で変えられる） */
   nature: Nature
+  /** 経常／一時を確認画面で直した（取り込み先を変えて分類をやり直しても、この値を守る） */
+  natureManual?: boolean
   /** 分類ルールで固定費にした場合の、アプリの固定費への紐付け（未紐付けなら固定費カテゴリのみ） */
   fixedCostId?: string
   /** 分類ルールの固定費項目名（アプリの固定費に見つからないときも、確認画面に出す） */
@@ -648,6 +650,40 @@ export function buildDrafts(
     }
   }
   return drafts
+}
+
+/**
+ * 取り込み先の支払い方法を変えたときに、分類ルール（支払い方法の条件があるものを含む）で分類をやり直す。
+ * カテゴリ・固定費を確認画面で直した明細（source が manual）は、そのまま守る。経常／一時を直した明細は、その値を守る。
+ * 判定理由も、新しい判定に合わせて更新する。
+ */
+export function reclassifyDrafts(
+  drafts: PasteDraft[],
+  existing: Transaction[],
+  fixedIgnored: readonly string[],
+  opts: { rules?: ClassRule[]; fixedCosts?: FixedCost[]; method?: PaymentMethod },
+): PasteDraft[] {
+  const targets = drafts.filter((d) => d.source !== 'manual' && draftAmount(d) != null)
+  const rows: PasteRow[] = targets.map((d) => ({ line: d.line, store: d.store, baseStore: keyStore(d), note: d.note, date: d.date, amount: draftAmount(d)! }))
+  const fresh = buildDrafts(rows, existing, fixedIgnored, undefined, opts)
+  return drafts.map((d) => {
+    const i = targets.indexOf(d)
+    if (i < 0) return d
+    const f = fresh[i]
+    return {
+      ...d,
+      category: f.category,
+      categoryGuessed: f.categoryGuessed,
+      fixed: f.fixed,
+      fixedGuessed: f.fixedGuessed,
+      fixedCostId: f.fixedCostId,
+      fixedName: f.fixedName,
+      nature: d.natureManual ? d.nature : f.nature,
+      source: f.source,
+      reasons: f.reasons,
+      excluded: f.excluded,
+    }
+  })
 }
 
 export type DraftStatus = 'new' | 'duplicate' | 'maybe' | 'invalid'

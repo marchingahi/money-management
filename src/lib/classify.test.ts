@@ -13,7 +13,7 @@ import {
   searchRules,
 } from './classify'
 import { UNCATEGORIZED, planImport, type ExcelRow } from './excelImport'
-import { buildDrafts, parseStatement, planPaste } from './pasteImport'
+import { buildDrafts, parseStatement, planPaste, reclassifyDrafts } from './pasteImport'
 import { FIXED_CATEGORY, type ClassRule, type FixedCost, type PaymentMethod, type Transaction } from './types'
 
 // 添付と同じ形式の CSV（店名・金額・固定費項目は架空または一般的なもの）。固定費マッピングは、見出しと列の意味がずれていても読める
@@ -289,5 +289,78 @@ describe('既存明細への再適用', () => {
   it('固定費ルールは固定費カテゴリと紐付けの提案になる', () => {
     const c = planReapply([tx({ id: 'e', memo: '東京電力エナジー', amount: 9118 })], allRules(), fixedCosts, [method], 'uncategorized')
     expect(c[0].patch).toMatchObject({ category: FIXED_CATEGORY, fixedCostId: 'f-elec' })
+  })
+})
+
+describe('取り込み先の支払い方法を変えたときの再判定', () => {
+  const olive = { id: 'olive', name: 'Olive（三井住友）', kind: 'credit', closingDay: 15, paymentDay: 10, monthOffset: 1 } as PaymentMethod
+  const paypay = { id: 'paypay', name: 'PayPayカード', kind: 'credit', closingDay: 31, paymentDay: 27, monthOffset: 1 } as PaymentMethod
+  const rule = (o: Partial<ClassRule> & { id: string }): ClassRule => ({ priority: 1, keyword: '', amountMode: 'none', result: 'category', nature: 'regular', enabled: true, ...o })
+  // Olive で払ったときだけ「交通チャージ／経常」、PayPay のときだけ「娯楽／一時」、どちらでもないときは過去の店名推定へ
+  const rules = [
+    rule({ id: 'a', keyword: 'モバイルチャージ', category: '交通チャージ', methodKeyword: 'Olive' }),
+    rule({ id: 'b', priority: 2, keyword: 'モバイルチャージ', category: '娯楽', nature: 'oneoff', methodKeyword: 'PayPay' }),
+    rule({ id: 'c', priority: 3, keyword: 'ジム', result: 'fixed', fixedName: 'ジム会費', nature: 'regular', methodKeyword: 'Olive' }),
+  ]
+  const text = 'モバイルチャージ\n2026年12月20日\n3,000円\nジム\n2026年12月19日\n8,000円\n別の店\n2026年12月18日\n500円'
+  const history = [{ id: 'h', date: '2026-11-01', amount: 500, category: '外食', methodId: 'x', memo: 'モバイルチャージ' }] as (Transaction & { id: string })[]
+  const run = (method: PaymentMethod, ds = buildDrafts(parseStatement(text).rows, history, [], undefined, { rules, fixedCosts, method: olive }), existing = history) =>
+    reclassifyDrafts(ds, existing, [], { rules, fixedCosts, method })
+
+  it('支払い方法の条件があるルールが、新しい支払い方法で判定し直される（理由の表示も更新される）', () => {
+    const olives = buildDrafts(parseStatement(text).rows, history, [], undefined, { rules, fixedCosts, method: olive })
+    expect(olives[0]).toMatchObject({ category: '交通チャージ', nature: 'regular', source: 'rule' })
+    expect(olives[0].reasons[0]).toContain('交通チャージ')
+    expect(olives[1]).toMatchObject({ fixed: true, fixedName: 'ジム会費' })
+
+    const pay = run(paypay, olives)
+    expect(pay[0]).toMatchObject({ category: '娯楽', nature: 'oneoff', source: 'rule' })
+    expect(pay[0].reasons[0]).toBe('ルール: キーワード『モバイルチャージ』→ カテゴリ『娯楽』／一時')
+    // Olive 限定の固定費ルールは外れ、ルールに一致しなくなったので過去の店名推定にも進まない（ジムの履歴はない）
+    expect(pay[1]).toMatchObject({ fixed: false, reasons: [], category: UNCATEGORIZED })
+    expect(pay[1].fixedCostId).toBeUndefined()
+    // どのルールにも関係しない明細は変わらない
+    expect(pay[2]).toMatchObject({ category: UNCATEGORIZED, reasons: [] })
+
+    // 戻せば、また Olive の判定になる
+    const back = run(olive, pay)
+    expect(back[0]).toMatchObject({ category: '交通チャージ', nature: 'regular' })
+    expect(back[1]).toMatchObject({ fixed: true })
+    expect(planPaste(back, olive, [], true).adds[0]).toMatchObject({ category: '交通チャージ', catSource: 'rule' })
+  })
+
+  it('どのルールにも一致しなくなったら、過去の同じ店名からの推定に進む', () => {
+    const ds = buildDrafts(parseStatement(text).rows, history, [], undefined, { rules, fixedCosts, method: olive })
+    const other = run({ ...paypay, name: '別のカード' } as PaymentMethod, ds)
+    expect(other[0]).toMatchObject({ category: '外食', source: 'guess', categoryGuessed: true, reasons: [] })
+  })
+
+  it('カテゴリ・固定費を手で直した明細は、取り込み先を変えても守る', () => {
+    const ds = buildDrafts(parseStatement(text).rows, history, [], undefined, { rules, fixedCosts, method: olive })
+    ds[0].category = '日用品'
+    ds[0].source = 'manual'
+    ds[1].fixed = false
+    ds[1].source = 'manual'
+    const pay = run(paypay, ds)
+    expect(pay[0]).toMatchObject({ category: '日用品', source: 'manual', nature: 'regular' })
+    expect(pay[1]).toMatchObject({ fixed: false, source: 'manual' })
+    expect(planPaste(pay, paypay, [], true).adds[0]).toMatchObject({ category: '日用品', catSource: 'manual' })
+  })
+
+  it('経常／一時を手で直した明細は、その値を守る（カテゴリは新しい判定になる）', () => {
+    const ds = buildDrafts(parseStatement(text).rows, history, [], undefined, { rules, fixedCosts, method: olive })
+    ds[0].nature = 'oneoff'
+    ds[0].natureManual = true
+    const pay = run(paypay, ds)
+    expect(pay[0]).toMatchObject({ category: '娯楽', nature: 'oneoff' })
+    const back = run(olive, pay)
+    expect(back[0]).toMatchObject({ category: '交通チャージ', nature: 'oneoff' })
+  })
+
+  it('金額・店名を確認画面で直した明細は、直した内容で判定し直す', () => {
+    const ds = buildDrafts(parseStatement(text).rows, history, [], undefined, { rules, fixedCosts, method: olive })
+    ds[2].store = 'モバイルチャージ（再）'
+    const pay = run(paypay, ds)
+    expect(pay[2]).toMatchObject({ category: '娯楽', nature: 'oneoff' })
   })
 })

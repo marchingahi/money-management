@@ -204,6 +204,10 @@ export interface OutflowItem {
   estimate: boolean
   /** 記録済みの支出のとき、その ID（編集に使う） */
   txId?: string
+  /** 中身の種類: fixed=固定費（実額・見込み）/ planned=予定の出費 / plain=それ以外 */
+  kind?: 'fixed' | 'planned' | 'plain'
+  /** 一時支出か（明細の経常／一時区分。予定の出費は一時として扱う） */
+  oneoff?: boolean
 }
 
 /** 口座などから実際にお金が出ていく単位（支払い方法 × 出金日） */
@@ -267,7 +271,7 @@ export function outflows(
     paymentMonth?: string,
     accountId?: string,
     fixedName?: string,
-    item?: { label: string; txId?: string },
+    item?: { label: string; txId?: string; kind?: OutflowItem['kind']; oneoff?: boolean },
   ) => {
     const method = byId.get(methodId)
     if (!method) return
@@ -290,7 +294,7 @@ export function outflows(
     }
     g.amount += amount
     g.includesEstimate ||= estimate
-    g.items.push({ date, label: item?.label ?? '', amount, estimate, ...(item?.txId && { txId: item.txId }) })
+    g.items.push({ date, label: item?.label ?? '', amount, estimate, ...(item?.txId && { txId: item.txId }), ...(item?.kind && { kind: item.kind }), ...(item?.oneoff && { oneoff: true }) })
     if (fixedName && !g.fixedNames?.includes(fixedName)) g.fixedNames = [...(g.fixedNames ?? []), fixedName]
     groups.set(key, g)
   }
@@ -301,6 +305,9 @@ export function outflows(
     add(t.date, t.amount, t.methodId, false, t.paymentMonth, fixed?.accountId, fixed?.accountId ? fixed.name : undefined, {
       label: t.memo || fixed?.name || t.category,
       txId: t.id,
+      // 予定の出費の支払いは、一時支出として扱う（固定費とは別に数える）
+      kind: t.plannedId ? 'planned' : isFixedTx(t) ? 'fixed' : 'plain',
+      oneoff: t.plannedId ? true : t.nature === 'oneoff',
     })
   }
   // 払い終わっていない予定の出費は、残りの額が予定日に出ていく見込みとして含める
@@ -309,12 +316,13 @@ export function outflows(
   for (const t of txs) if (t.plannedId) paidByPlan.set(t.plannedId, (paidByPlan.get(t.plannedId) ?? 0) + t.amount)
   for (const p of plans) {
     const rest = remainingOf(p, paidByPlan.get(p.id!) ?? 0)
-    if (rest > 0) add(p.date < today ? today : p.date, rest, p.methodId, true, undefined, undefined, undefined, { label: `${p.name}（予定の出費の残り）` })
+    if (rest > 0) add(p.date < today ? today : p.date, rest, p.methodId, true, undefined, undefined, undefined, { label: `${p.name}（予定の出費の残り）`, kind: 'planned', oneoff: true })
   }
   for (const cycle of cyclesForEstimates) {
     for (const f of fixedStatuses(fixedCosts, txs, cycle)) {
       if (f.actual == null) add(f.date, f.cost.amount, f.cost.methodId, true, undefined, f.cost.accountId, f.cost.accountId ? f.cost.name : undefined, {
         label: `${f.cost.name}（固定費の見込み）`,
+        kind: 'fixed',
       })
     }
   }

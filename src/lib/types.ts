@@ -160,6 +160,21 @@ export interface PaymentMethod {
   accountHistory?: { from: YMD; accountId?: string }[]
   /** 口座から自動で用意する「口座引落・振込」の支払い方法（保存しない。設定には出さない） */
   virtual?: boolean
+  /** 年間計画のカード支払予測を使うか。未設定は使う。false なら予測の残りを 0 円にする（使わなくなったカード） */
+  annualForecast?: boolean
+  /** リボ払い（クレジットのみ）。年間計画で、通常のカード支払いとは分けて、残高がなくなるまでの支払いを予測する */
+  revolving?: Revolving
+}
+
+export interface Revolving {
+  /** 毎月の支払額 */
+  monthly: number
+  /** 開始月時点の残高 */
+  balance: number
+  /** 支払いを始める月 'yyyy-MM'（この月の引落から月額を払う） */
+  startMonth: string
+  /** 予測を年間計画の支払いに含めるか。未設定は含める（取り込み済みのリボ払い明細がある給料サイクルは、二重にならないよう予測を足さない） */
+  include?: boolean
 }
 
 export interface FixedCost {
@@ -199,6 +214,14 @@ export interface Transaction {
   nature?: Nature
   /** カテゴリがどう決まったか（rule: 分類ルール / guess: 過去の同じ店名からの推定 / manual: 手で選んだ）。再適用で手修正を上書きしないための印 */
   catSource?: CatSource
+}
+
+/** 年間計画の設定 */
+export interface AnnualPlanSettings {
+  /** 年（'2026'）→ その年の開始時点の繰越額（実額用と、一時支出を除いた通常生活費用） */
+  openings?: Record<string, { actual: number; excl: number }>
+  /** 給料サイクルの開始月と支払い方法（'2026-12|<支払い方法ID>'）→ 手入力したカード支払いの予測合計 */
+  cardOverrides?: Record<string, number>
 }
 
 export type Nature = 'regular' | 'oneoff'
@@ -258,6 +281,8 @@ export interface Settings {
   fixedIgnored?: string[]
   /** 分類ルール（Excel で管理していた固定費マッピング・臨時カテゴリなどを取り込める） */
   classRules?: ClassRule[]
+  /** 年間計画の設定 */
+  annualPlan?: AnnualPlanSettings
   /** 旧形式の口座残高（口座が 1 つだった頃）。移行後は使わない */
   balance?: number
   balanceDate?: YMD

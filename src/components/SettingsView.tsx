@@ -747,6 +747,56 @@ export function SettingsView({ data }: { data: AppData }) {
                               onChange={(v) => repo.update('methods', m.id, { paymentDay: v })}
                             />
                           </label>
+                          <div className="method-extra">
+                            <label className="check">
+                              <input
+                                type="checkbox"
+                                checked={m.annualForecast !== false}
+                                onChange={(e) => repo.update('methods', m.id, { annualForecast: e.target.checked ? undefined : false })}
+                              />
+                              年間計画のカード支払予測を使う（使わなくなったカードはオフ）
+                            </label>
+                            <label className="check">
+                              <input
+                                type="checkbox"
+                                checked={m.revolving != null}
+                                onChange={(e) =>
+                                  repo.update('methods', m.id, {
+                                    revolving: e.target.checked ? { monthly: 0, balance: 0, startMonth: todayYMD().slice(0, 7) } : undefined,
+                                  })
+                                }
+                              />
+                              リボ払いがある
+                            </label>
+                            {m.revolving && (
+                              <div className="form-grid">
+                                <label>
+                                  月額（円）
+                                  <NumInput value={m.revolving.monthly} onCommit={(v) => repo.update('methods', m.id, { revolving: { ...m.revolving!, monthly: v } })} />
+                                </label>
+                                <label>
+                                  開始月の残高（円）
+                                  <NumInput value={m.revolving.balance} onCommit={(v) => repo.update('methods', m.id, { revolving: { ...m.revolving!, balance: v } })} />
+                                </label>
+                                <label>
+                                  支払いを始める月
+                                  <input
+                                    type="month"
+                                    value={m.revolving.startMonth}
+                                    onChange={(e) => e.target.value && repo.update('methods', m.id, { revolving: { ...m.revolving!, startMonth: e.target.value } })}
+                                  />
+                                </label>
+                                <label className="check wide">
+                                  <input
+                                    type="checkbox"
+                                    checked={m.revolving.include !== false}
+                                    onChange={(e) => repo.update('methods', m.id, { revolving: { ...m.revolving!, include: e.target.checked ? undefined : false } })}
+                                  />
+                                  リボ払いの予測を年間計画に含める（取り込み済みのリボ払い明細がある給料サイクルは、二重にならないよう予測を足しません）
+                                </label>
+                              </div>
+                            )}
+                          </div>
                         </>
                       )}
                     </div>

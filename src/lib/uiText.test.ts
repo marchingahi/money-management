@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bulkDeleteLabel, dataNote, syncBadge } from './uiText'
+import { bulkDeleteLabel, dataNote, formatHistoryDate, syncBadge } from './uiText'
 
 describe('bulkDeleteLabel', () => {
   it('件数が展開され、${} が残らない', () => {
@@ -41,5 +41,13 @@ describe('syncBadge', () => {
   })
   it('デモ表示中は出さない', () => {
     expect(syncBadge({ state: 'error', pending: 3 }, true)).toBeNull()
+  })
+})
+
+describe('formatHistoryDate', () => {
+  it('今年は月日、今年以外は年つき', () => {
+    expect(formatHistoryDate('2026-12-10', '2026-11-05')).toBe('12/10')
+    expect(formatHistoryDate('2025-12-10', '2026-11-05')).toBe('2025/12/10')
+    expect(formatHistoryDate('2027-01-05', '2026-11-05')).toBe('2027/1/5')
   })
 })

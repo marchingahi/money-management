@@ -4,6 +4,7 @@ import type { Account, Prepayment } from '../lib/types'
 import { repo } from '../repo'
 import { yen } from '../useData'
 import { useDemo } from '../demoMode'
+import { DemoNote } from './DemoNote'
 
 export interface BillInfo {
   /** 請求を区別するキー（`outflowKey`） */
@@ -133,6 +134,7 @@ export function PrepaymentForm({ accounts, bill, initial, onClose }: Props) {
           <input value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="例: ATMで入金（任意）" />
         </label>
 
+        <DemoNote />
         <div className="sheet-actions">
           {editing && !demo && (
             <button className="btn danger" onClick={remove}>

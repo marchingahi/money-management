@@ -50,7 +50,7 @@ export default function App() {
         </button>
       </header>
       {demo && (
-        <p className="demo-banner">サンプルデータを表示しています。実際のデータは表示も変更もされません。</p>
+        <p className="demo-banner">サンプルデータを表示しています。入力や編集をしても保存されず、実際のデータは表示も変更もされません。</p>
       )}
 
       <main className="app-main">

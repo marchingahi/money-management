@@ -6,6 +6,7 @@ import { recognizeReceipt } from '../lib/receiptOcr'
 import { CATEGORIES, FIXED_CATEGORY, type Transaction } from '../lib/types'
 import type { AppData } from '../useData'
 import { useDemo } from '../demoMode'
+import { DemoNote } from './DemoNote'
 
 const LAST_METHOD_KEY = 'lastMethodId'
 
@@ -251,6 +252,7 @@ export function EntryForm({ data, initial, onClose }: Props) {
           </label>
         </div>
 
+        <DemoNote />
         <div className="sheet-actions">
           {editing && !demo && (
             <button className="btn danger" onClick={remove}>

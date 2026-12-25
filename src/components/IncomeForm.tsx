@@ -4,6 +4,7 @@ import { repo } from '../repo'
 import type { IncomeStatus } from '../lib/budget'
 import { formatMD, type Cycle } from '../lib/dates'
 import { yen } from '../useData'
+import { DemoNote } from './DemoNote'
 
 interface Props {
   status: IncomeStatus
@@ -65,6 +66,7 @@ export function IncomeForm({ status, cycle, onClose }: Props) {
         </label>
         <p className="hint">見込み {yen(estimate)}（設定の値から計算）</p>
 
+        <DemoNote />
         <div className="sheet-actions">
           {actual != null && (
             <button className="btn" onClick={clear}>

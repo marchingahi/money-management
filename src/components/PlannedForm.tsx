@@ -5,6 +5,7 @@ import { db } from '../db'
 import { repo } from '../repo'
 import { yen } from '../useData'
 import { useDemo } from '../demoMode'
+import { DemoNote } from './DemoNote'
 
 interface Props {
   methods: (PaymentMethod & { id: string })[]
@@ -122,6 +123,7 @@ export function PlannedForm({ methods, startDay, initial, onClose }: Props) {
           <input value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="任意" />
         </label>
 
+        <DemoNote />
         <div className="sheet-actions">
           {editing && !demo && (
             <button className="btn danger" onClick={remove}>

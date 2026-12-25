@@ -5,6 +5,7 @@ import type { Adjustment } from '../lib/types'
 import { repo } from '../repo'
 import { yen } from '../useData'
 import { useDemo } from '../demoMode'
+import { DemoNote } from './DemoNote'
 
 interface Props {
   ledger: Ledger
@@ -155,6 +156,7 @@ export function AdjustmentForm({ ledger, initial, onClose }: Props) {
           </p>
         )}
 
+        <DemoNote />
         <div className="sheet-actions">
           {editing && !demo && (
             <button className="btn danger" onClick={remove}>

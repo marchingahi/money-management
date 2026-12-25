@@ -3,6 +3,7 @@ import { todayYMD } from '../lib/dates'
 import type { Account, Transfer } from '../lib/types'
 import { repo } from '../repo'
 import { useDemo } from '../demoMode'
+import { DemoNote } from './DemoNote'
 
 interface Props {
   accounts: (Account & { id: string })[]
@@ -94,6 +95,7 @@ export function TransferForm({ accounts, initial, onClose }: Props) {
           </label>
         </div>
 
+        <DemoNote />
         <div className="sheet-actions">
           {editing && !demo && (
             <button className="btn danger" onClick={remove}>

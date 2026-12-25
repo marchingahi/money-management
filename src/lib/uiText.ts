@@ -30,3 +30,9 @@ export function syncBadge(status: Pick<SyncStatus, 'state' | 'pending'>, demo = 
   }
   return null
 }
+
+/** 変更履歴の日付。今年以外は年も付ける（例: 12/10、2025/12/10） */
+export function formatHistoryDate(ymd: string, today: string): string {
+  const [y, m, d] = ymd.split('-').map(Number)
+  return y === Number(today.slice(0, 4)) ? `${m}/${d}` : `${y}/${m}/${d}`
+}

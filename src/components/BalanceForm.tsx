@@ -4,6 +4,7 @@ import { formatMD, todayYMD } from '../lib/dates'
 import type { Account, YMD } from '../lib/types'
 import { repo } from '../repo'
 import { yen } from '../useData'
+import { DemoNote } from './DemoNote'
 
 interface Props {
   /** 編集する口座。id がなければ新しい口座を作る */
@@ -111,6 +112,7 @@ export function BalanceForm({ account, eventsOn, onClose }: Props) {
         )}
         <p className="muted small">{formatMD(date)}より前の入出金は、この残高に入っているものとして計算します。</p>
 
+        <DemoNote />
         <div className="sheet-actions">
           {!isNew && account.balance != null && (
             <button className="btn" onClick={clear}>

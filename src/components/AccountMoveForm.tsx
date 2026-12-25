@@ -4,6 +4,7 @@ import { todayYMD } from '../lib/dates'
 import { CATEGORIES, FIXED_CATEGORY, type Account, type ExtraIncome, type FixedCost } from '../lib/types'
 import { repo } from '../repo'
 import { useDemo } from '../demoMode'
+import { DemoNote } from './DemoNote'
 
 interface Props {
   accounts: (Account & { id: string })[]
@@ -179,6 +180,7 @@ export function AccountMoveForm({ accounts, fixedCosts, initial, onClose }: Prop
           />
         </label>
 
+        <DemoNote />
         <div className="sheet-actions">
           {editing && !demo && (
             <button className="btn danger" onClick={remove}>

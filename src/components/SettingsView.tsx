@@ -12,7 +12,7 @@ import { CardPresetSheet } from './CardPresetSheet'
 import { ImportSheet } from './ImportSheet'
 import { FixedCheckSheet } from './FixedCheckSheet'
 import { useDemo } from '../demoMode'
-import { dataNote } from '../lib/uiText'
+import { dataNote, formatHistoryDate } from '../lib/uiText'
 import { useSyncStatus } from '../sync/status'
 import { SyncSection } from './SyncSection'
 
@@ -280,7 +280,7 @@ function MethodAccountField({
           <li>最初: {accountName(method.accountId)}</li>
           {history.map((h) => (
             <li key={h.from}>
-              {formatMD(h.from).replace(/\(.\)$/, '')}以降: {accountName(h.accountId)}
+              {formatHistoryDate(h.from, today)}以降: {accountName(h.accountId)}
               <button className="link-btn danger" onClick={() => onChange(removeMethodAccountChange(method, h.from))}>
                 取り消す
               </button>
@@ -781,7 +781,7 @@ export function SettingsView({ data }: { data: AppData }) {
                     value={f.accountId ?? ''}
                     onChange={(e) => repo.update('fixedCosts', f.id, { accountId: e.target.value || undefined })}
                   >
-                    <option value="">支払い方法に従う（{accountName(fixedMethodAccount(f.methodId))}）</option>
+                    <option value="">支払い方法に従う（今日時点: {accountName(fixedMethodAccount(f.methodId))}）</option>
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name}

@@ -6,6 +6,7 @@ import type { PlannedExpense, Transaction } from '../lib/types'
 import { repo } from '../repo'
 import { yen, type AppData } from '../useData'
 import { PlannedForm } from './PlannedForm'
+import { useDemo } from '../demoMode'
 
 interface Props {
   data: AppData
@@ -37,6 +38,7 @@ function describe(s: PlannedStatus): string {
 
 /** 予定の出費と、そのために今サイクルで確保するお金 */
 export function PlannedCard({ data, cycle, statuses, total, onPay }: Props) {
+  const demo = useDemo()
   const [editing, setEditing] = useState<Partial<PlannedExpense> | null>(null)
   const today = todayYMD()
   // 払い終えたものは、精算したサイクルが終わるまで表示する
@@ -85,7 +87,7 @@ export function PlannedCard({ data, cycle, statuses, total, onPay }: Props) {
                     {s.paid == null ? '支払った' : '残りを支払った'}
                   </button>
                 )}
-                {!s.closed && s.paid != null && (
+                {!demo && !s.closed && s.paid != null && (
                   <button
                     className="link-btn"
                     onClick={() =>
@@ -96,7 +98,7 @@ export function PlannedCard({ data, cycle, statuses, total, onPay }: Props) {
                     これで完了
                   </button>
                 )}
-                {s.closed && p.closedOn && (
+                {!demo && s.closed && p.closedOn && (
                   <button className="link-btn" onClick={() => repo.update('planned', p.id, { closedOn: undefined })}>
                     完了を取り消す
                   </button>

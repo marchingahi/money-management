@@ -12,6 +12,8 @@ import { CardPresetSheet } from './CardPresetSheet'
 import { ImportSheet } from './ImportSheet'
 import { FixedCheckSheet } from './FixedCheckSheet'
 import { useDemo } from '../demoMode'
+import { dataNote } from '../lib/uiText'
+import { useSyncStatus } from '../sync/status'
 import { SyncSection } from './SyncSection'
 
 /*
@@ -74,6 +76,7 @@ function DaySelect({ value, onChange }: { value: number; onChange: (v: number) =
 
 /** 給料日がずれた月だけ、サイクルの開始日を個別に変える */
 function CycleOverrides({ settings }: { settings: AppData['settings'] }) {
+  const demo = useDemo()
   const overrides = settings.cycleStartOverrides ?? {}
   const save = (next: Record<string, number>) =>
     repo.update('settings', 'main', { cycleStartOverrides: Object.keys(next).length ? next : undefined })
@@ -111,15 +114,17 @@ function CycleOverrides({ settings }: { settings: AppData['settings'] }) {
             </label>
           </div>
           <span className="muted small">{range(ym, day)}</span>
-          <button
-            className="link-btn danger"
-            onClick={() => {
-              const { [ym]: _drop, ...rest } = overrides
-              save(rest)
-            }}
-          >
-            削除
-          </button>
+          {!demo && (
+            <button
+              className="link-btn danger"
+              onClick={() => {
+                const { [ym]: _drop, ...rest } = overrides
+                save(rest)
+              }}
+            >
+              削除
+            </button>
+          )}
         </div>
       ))}
       <button
@@ -141,6 +146,7 @@ function CycleOverrides({ settings }: { settings: AppData['settings'] }) {
 
 /** 賞与（ボーナス）の設定。毎年、設定した月日に見込み額が入るものとして計算する */
 function BonusSettings({ bonuses, onChange }: { bonuses: Bonus[]; onChange: (next: Bonus[]) => void }) {
+  const demo = useDemo()
   const patch = (id: string, changes: Partial<Bonus>) =>
     onChange(bonuses.map((b) => (b.id === id ? { ...b, ...changes } : b)))
   const add = (name: string, month: number) =>
@@ -177,9 +183,11 @@ function BonusSettings({ bonuses, onChange }: { bonuses: Bonus[]; onChange: (nex
             見込み額（手取り）
             <NumInput value={b.amount} onCommit={(v) => patch(b.id, { amount: v })} />
           </label>
-          <button className="link-btn danger" onClick={() => confirm('この賞与の設定を削除しますか？') && onChange(bonuses.filter((x) => x.id !== b.id))}>
-            削除
-          </button>
+          {!demo && (
+            <button className="link-btn danger" onClick={() => confirm('この賞与の設定を削除しますか？') && onChange(bonuses.filter((x) => x.id !== b.id))}>
+              削除
+            </button>
+          )}
         </div>
       ))}
       <div className="btn-row">
@@ -314,6 +322,7 @@ export function SettingsView({ data }: { data: AppData }) {
   // 口座から自動で用意する「口座引落・振込」は、設定には出さない
   const methods = data.methods.filter((m) => !m.virtual)
   const demo = useDemo()
+  const syncStatus = useSyncStatus()
   const [message, setMessage] = useState('')
   const [importing, setImporting] = useState(false)
   const [checkingFixed, setCheckingFixed] = useState(false)
@@ -498,12 +507,14 @@ export function SettingsView({ data }: { data: AppData }) {
                 ? `残高 ${yen(a.balance)}（${formatMD(a.balanceDate)}時点）`
                 : '残高未入力'}
             </p>
-            <button
-              className="link-btn danger"
-              onClick={() => confirm(`${a.name}を削除しますか？`) && repo.remove('accounts', a.id)}
-            >
-              削除
-            </button>
+            {!demo && (
+              <button
+                className="link-btn danger"
+                onClick={() => confirm(`${a.name}を削除しますか？`) && repo.remove('accounts', a.id)}
+              >
+                削除
+              </button>
+            )}
           </div>
         ))}
         <button
@@ -599,7 +610,7 @@ export function SettingsView({ data }: { data: AppData }) {
               bonuses={m.bonuses ?? []}
               onChange={(next) => repo.update('members', m.id, { bonuses: next.length ? next : undefined })}
             />
-            {members.length > 1 && (
+            {members.length > 1 && !demo && (
               <button
                 className="link-btn danger"
                 onClick={() => confirm(`${m.name}を削除しますか？`) && repo.remove('members', m.id)}
@@ -708,9 +719,11 @@ export function SettingsView({ data }: { data: AppData }) {
                         </>
                       )}
                     </div>
-                    <button className="link-btn danger" onClick={() => deleteMethod(m.id)}>
-                      削除
-                    </button>
+                    {!demo && (
+                      <button className="link-btn danger" onClick={() => deleteMethod(m.id)}>
+                        削除
+                      </button>
+                    )}
                   </li>
                 )}
               </Fragment>
@@ -778,9 +791,11 @@ export function SettingsView({ data }: { data: AppData }) {
                 </label>
               )}
             </div>
-            <button className="link-btn danger" onClick={() => deleteFixed(f.id)}>
-              削除
-            </button>
+            {!demo && (
+              <button className="link-btn danger" onClick={() => deleteFixed(f.id)}>
+                削除
+              </button>
+            )}
           </div>
         ))}
         <button
@@ -799,7 +814,7 @@ export function SettingsView({ data }: { data: AppData }) {
         <section className="card">
           <h2>データ</h2>
           <p className="muted small">
-            データはこの端末のブラウザ内にだけ保存されています。機種変更やPCへの移行、万一に備えて定期的にバックアップしてください。
+            {dataNote(syncStatus)}
           </p>
           <div className="btn-row">
             <button className="btn" onClick={download}>

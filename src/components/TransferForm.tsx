@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { todayYMD } from '../lib/dates'
 import type { Account, Transfer } from '../lib/types'
 import { repo } from '../repo'
+import { useDemo } from '../demoMode'
 
 interface Props {
   accounts: (Account & { id: string })[]
@@ -12,6 +13,7 @@ interface Props {
 
 /** 口座間の振替の入力。家計全体のお金は増減せず、口座ごとの残高だけが動く */
 export function TransferForm({ accounts, initial, onClose }: Props) {
+  const demo = useDemo()
   const editing = initial.id != null
   const [amount, setAmount] = useState(initial.amount ? String(initial.amount) : '')
   const [date, setDate] = useState(initial.date ?? todayYMD())
@@ -93,7 +95,7 @@ export function TransferForm({ accounts, initial, onClose }: Props) {
         </div>
 
         <div className="sheet-actions">
-          {editing && (
+          {editing && !demo && (
             <button className="btn danger" onClick={remove}>
               削除
             </button>

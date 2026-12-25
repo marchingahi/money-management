@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { setDemo, useDemo } from './demoMode'
 import { buildDemoData } from './lib/demo'
+import { syncBadge } from './lib/uiText'
+import { useSyncStatus } from './sync/status'
 import { todayYMD } from './lib/dates'
 import { EntryForm } from './components/EntryForm'
 import { History } from './components/History'
@@ -20,6 +22,7 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
 export default function App() {
   const realData = useData()
   const demo = useDemo()
+  const badge = syncBadge(useSyncStatus(), demo)
   // デモ表示中は、実際のデータを使わず、架空のサンプルデータを表示する
   const data = useMemo(() => (demo ? buildDemoData(todayYMD()) : realData), [demo, realData])
   const [tab, setTab] = useState<Tab>('home')
@@ -31,6 +34,11 @@ export default function App() {
     <div className="app">
       <header className="app-header">
         <h1>{TABS.find((t) => t.id === tab)!.label}</h1>
+        {badge && (
+          <button type="button" className={`sync-badge ${badge.kind}`} onClick={() => setTab('settings')} title="タップすると設定（同期）を開きます">
+            {badge.text}
+          </button>
+        )}
         <button
           type="button"
           className={`demo-btn ${demo ? 'on' : ''}`}

@@ -3,6 +3,7 @@ import { accountMethodId } from '../lib/accountMethods'
 import { todayYMD } from '../lib/dates'
 import { CATEGORIES, FIXED_CATEGORY, type Account, type ExtraIncome, type FixedCost } from '../lib/types'
 import { repo } from '../repo'
+import { useDemo } from '../demoMode'
 
 interface Props {
   accounts: (Account & { id: string })[]
@@ -20,6 +21,7 @@ type Kind = 'out' | 'in'
  * 入金: 給料以外で口座に直接入ったお金（臨時収入）。
  */
 export function AccountMoveForm({ accounts, fixedCosts, initial, onClose }: Props) {
+  const demo = useDemo()
   const editing = initial.id != null
   // 賞与の実額の入力（見込み額から開く、または入力済みの実額の編集）。入金のみ
   const bonus = initial.bonusKey != null
@@ -178,7 +180,7 @@ export function AccountMoveForm({ accounts, fixedCosts, initial, onClose }: Prop
         </label>
 
         <div className="sheet-actions">
-          {editing && (
+          {editing && !demo && (
             <button className="btn danger" onClick={remove}>
               削除
             </button>

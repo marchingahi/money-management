@@ -237,6 +237,10 @@ input[type="checkbox"] { width: 20px; height: 20px; padding: 0; flex-shrink: 0; 
 .demo-btn.on { background: var(--warn-soft); color: var(--warn-text); border-color: transparent; font-weight: 700; }
 .demo-banner { margin: 0 16px 8px; padding: 8px 10px; border-radius: 8px; background: var(--warn-soft); color: var(--warn-text); font-size: 12px; }
 
+/* ヘッダーの同期状態（エラー・オフライン・未送信のときだけ） */
+.sync-badge { margin-left: auto; margin-right: 8px; font-size: 11px; padding: 3px 8px; border: none; border-radius: 999px; cursor: pointer; background: var(--warn-soft); color: var(--warn-text); font-weight: 700; }
+.sync-badge.error { color: var(--neg); }
+
 /* 口座の繰越の合計（使える金額） */
 .list li.cf-opening-total { border-top: 1px solid var(--text); font-weight: 700; }
 

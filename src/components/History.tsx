@@ -3,8 +3,10 @@ import { billingOf } from '../lib/billing'
 import { inCycle } from '../lib/budget'
 import { cycleOf, cycleRule, formatMD, shiftCycle, todayYMD } from '../lib/dates'
 import type { Transaction } from '../lib/types'
+import { bulkDeleteLabel } from '../lib/uiText'
 import { repo } from '../repo'
 import { yen, type AppData } from '../useData'
+import { useDemo } from '../demoMode'
 
 interface Props {
   data: AppData
@@ -12,6 +14,7 @@ interface Props {
 }
 
 export function History({ data, onEdit }: Props) {
+  const demo = useDemo()
   const { settings, methods, transactions } = data
   const [offset, setOffset] = useState(0)
   const [methodFilter, setMethodFilter] = useState<string | undefined>(undefined)
@@ -129,9 +132,9 @@ export function History({ data, onEdit }: Props) {
             </ul>
           </div>
         ))}
-        {txs.length > 0 && (
+        {txs.length > 0 && !demo && (
           <button className="link-btn danger" onClick={removeAll}>
-            {methodFilter ? `${methods.find((m) => m.id === methodFilter)?.name ?? ''}の` : ''}この期間の支出${txs.length}件をすべて削除
+            {bulkDeleteLabel(txs.length, methodFilter ? (methods.find((m) => m.id === methodFilter)?.name ?? '') : undefined)}
           </button>
         )}
       </section>

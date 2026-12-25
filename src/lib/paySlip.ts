@@ -167,3 +167,65 @@ export function applyPaySlips(
     extraIncomes: extraIncomesWithPaySlips(input.extraIncomes, slips, input.members),
   }
 }
+
+// ---- 入力画面: 普段使う項目だけを見せる ----
+
+/** 「いつも表示」の項目の識別（区分 + 項目名） */
+export const pinKey = (i: Pick<PaySlipItem, 'section' | 'name'>) => `${i.section}:${i.name.trim()}`
+
+const norm = (s: string) => s.normalize('NFKC').replace(/[\s\u3000]+/g, '').toLowerCase()
+
+/** 金額が入っている（0 でも空でもない）か */
+export const hasAmount = (i: Pick<PaySlipItem, 'amount'>) => Number.isFinite(i.amount) && i.amount !== 0
+
+/**
+ * 最初から見せる項目か: 金額がある項目、「いつも表示」にした項目、今回の入力中に触れた項目（revealed）。
+ * 勤怠・その他情報は、最初は折りたたむ（「いつも表示」にした項目と、触れた項目だけ見せる）。
+ */
+export function isShown(i: PaySlipItem, pinned: ReadonlySet<string>, revealed: ReadonlySet<string>): boolean {
+  if (revealed.has(i.id) || pinned.has(pinKey(i))) return true
+  return i.section !== 'info' && hasAmount(i)
+}
+
+/** 項目名の検索（空白・全半角・大文字小文字を無視した部分一致） */
+export const searchItems = (items: PaySlipItem[], query: string): PaySlipItem[] => {
+  const q = norm(query)
+  return q === '' ? [] : items.filter((i) => norm(i.name).includes(q))
+}
+
+export interface PasteResult {
+  items: PaySlipItem[]
+  /** 金額を入れた項目 */
+  matched: { id: string; name: string; amount: number }[]
+  /** 既存の項目に見つからなかった行 */
+  unmatched: string[]
+}
+
+/** 「項目名 金額」の貼り付け（1 行 1 項目。区切りは空白・タブ・コロン。金額は ¥・カンマ・円・全角・マイナスに対応）を既存の項目へ入れる */
+export function applyPastedAmounts(items: PaySlipItem[], text: string): PasteResult {
+  const matched: PasteResult['matched'] = []
+  const unmatched: string[] = []
+  let next = items
+  for (const raw of text.split(/\r\n|\r|\n/)) {
+    const line = raw.normalize('NFKC').trim()
+    if (line === '') continue
+    const m = line.match(/^(.*?)[\s\t:：]+([-−▲△]?\s*[¥￥]?\s*[\d,]+)\s*円?$/)
+    if (!m) {
+      unmatched.push(line)
+      continue
+    }
+    const name = norm(m[1])
+    const digits = m[2].replace(/[¥￥,\s]/g, '')
+    const negative = /^[−▲△-]/.test(digits)
+    const amount = (negative ? -1 : 1) * Number(digits.replace(/^[−▲△-]/, ''))
+    // 同じ名前が複数の区分にあれば、勤怠・その他情報以外を先に使う
+    const hit = [...next].filter((i) => norm(i.name) === name).sort((a, b) => Number(a.section === 'info') - Number(b.section === 'info'))[0]
+    if (!hit || !Number.isFinite(amount)) {
+      unmatched.push(line)
+      continue
+    }
+    next = next.map((i) => (i.id === hit.id ? { ...i, amount } : i))
+    matched.push({ id: hit.id, name: hit.name, amount })
+  }
+  return { items: next, matched, unmatched }
+}

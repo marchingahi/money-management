@@ -472,3 +472,21 @@ button:active:not(:disabled) { opacity: 0.8; }
 .slip-item { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
 .slip-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .slip-item-side { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+
+/* 給与明細: 普段使う項目だけを見せる */
+.slip-fold { display: block; width: 100%; min-height: 44px; margin-top: 6px; padding: 8px 12px; border: 1px dashed var(--border); border-radius: 10px; background: none; color: var(--accent); font-size: 14px; cursor: pointer; text-align: left; }
+.slip-sub-row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
+.slip-pin { min-height: 36px; border: none; background: none; color: var(--muted, inherit); font-size: 13px; cursor: pointer; padding: 4px 6px; }
+.slip-pin.on { color: var(--accent); font-weight: 700; }
+.slip-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.slip-panel { border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin: 8px 0; display: flex; flex-direction: column; gap: 8px; }
+.slip-panel textarea, .slip-panel input { width: 100%; box-sizing: border-box; }
+.slip-hits { list-style: none; margin: 0; padding: 0; }
+.slip-hits .link-btn { justify-content: flex-start; text-align: left; }
+.slip-newitem { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.slip-bar { position: sticky; bottom: 0; z-index: 3; margin: 12px -16px 0; padding: 8px 16px calc(10px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.slip-bar-totals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 0; }
+.slip-bar-totals div { min-width: 0; }
+.slip-bar-totals dt { font-size: 11px; color: var(--muted, inherit); }
+.slip-bar-totals dd { margin: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slip-bar .warn { margin: 0; }

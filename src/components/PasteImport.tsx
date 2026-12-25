@@ -22,7 +22,8 @@ import {
   type PasteFormat,
   type PasteParse,
 } from '../lib/pasteImport'
-import { CATEGORIES, type PaymentMethod } from '../lib/types'
+import { CATEGORIES, type ClassRule, type PaymentMethod } from '../lib/types'
+import { RuleForm } from './RuleForm'
 import { repo } from '../repo'
 import { yen, type AppData } from '../useData'
 
@@ -133,7 +134,7 @@ export function PasteImport({ data }: Props) {
     }
     setError('')
     setParsed(p)
-    setDrafts(buildDrafts(p.rows, data.transactions, data.settings.fixedIgnored, isCredit && paymentMonth ? paymentMonth : undefined))
+    setDrafts(buildDrafts(p.rows, data.transactions, data.settings.fixedIgnored, isCredit && paymentMonth ? paymentMonth : undefined, { rules: data.settings.classRules, fixedCosts: data.fixedCosts, method }))
     // 貼り付けた明細のテキストそのものは、確認画面に進んだら手元に残さない
     setText('')
   }
@@ -199,10 +200,20 @@ export function PasteImport({ data }: Props) {
     savingRef.current = false
   }
 
+  // 分類ルールのカテゴリ（Excelのカテゴリ名のまま）も選べる
+  const ruleCategories = useMemo(() => [...new Set((data.settings.classRules ?? []).flatMap((r) => (r.category ? [r.category] : [])))], [data.settings.classRules])
   const categoryOptions = (current: string) => {
-    const list: string[] = [UNCATEGORIZED, ...CATEGORIES]
+    const list: string[] = [...new Set([UNCATEGORIZED, ...CATEGORIES, ...ruleCategories])]
     return list.includes(current) ? list : [...list, current]
   }
+  const [ruleFor, setRuleFor] = useState<Partial<ClassRule> | null>(null)
+  // この店名のルールを作る（店名・カテゴリ・固定費・経常／一時を初期値に入れる）
+  const ruleFrom = (d: PasteDraft): Partial<ClassRule> => ({
+    keyword: d.store.replace(/（[^（）]*）$/, '').trim(),
+    result: d.fixed ? 'fixed' : 'category',
+    nature: d.nature,
+    ...(d.fixed ? { fixedName: d.fixedName ?? '' } : { category: d.category === UNCATEGORIZED ? '' : d.category }),
+  })
 
   return (
     <>
@@ -460,12 +471,13 @@ export function PasteImport({ data }: Props) {
                     <label className="field">
                       <span className="field-label">
                         カテゴリ
-                        {d.categoryGuessed && !d.fixed && <span className="badge est guess">推定</span>}
+                        {d.source === 'guess' && !d.fixed && <span className="badge est guess">推定</span>}
+                        {d.source === 'rule' && !d.fixed && <span className="badge ok guess">ルール</span>}
                       </span>
                       <select
                         value={d.category}
                         disabled={d.fixed || r.status === 'duplicate'}
-                        onChange={(e) => patch(d.id, { category: e.target.value, categoryGuessed: false })}
+                        onChange={(e) => patch(d.id, { category: e.target.value, categoryGuessed: false, source: 'manual' })}
                       >
                         {categoryOptions(d.category).map((c) => (
                           <option key={c} value={c}>
@@ -478,18 +490,45 @@ export function PasteImport({ data }: Props) {
                       <span className="field-label">
                         固定費
                         {d.fixedGuessed && d.fixed && <span className="badge est guess">推定</span>}
+                        {d.source === 'rule' && d.fixed && <span className="badge ok guess">ルール</span>}
                       </span>
                       <label className="settle-item paste-fixed">
                         <input
                           type="checkbox"
                           checked={d.fixed}
                           disabled={r.status === 'duplicate'}
-                          onChange={(e) => patch(d.id, { fixed: e.target.checked, fixedGuessed: false })}
+                          onChange={(e) => patch(d.id, { fixed: e.target.checked, fixedGuessed: false, source: 'manual' })}
                         />
                         <span>固定費</span>
                       </label>
                     </div>
                   </div>
+
+                  <div className="row2">
+                    <label className="field">
+                      <span className="field-label">経常／一時</span>
+                      <select value={d.nature} disabled={r.status === 'duplicate'} onChange={(e) => patch(d.id, { nature: e.target.value as PasteDraft['nature'] })}>
+                        <option value="regular">経常</option>
+                        <option value="oneoff">一時</option>
+                      </select>
+                    </label>
+                    <div className="field">
+                      <span className="field-label">分類ルール</span>
+                      {!demo && (
+                        <button className="link-btn" onClick={() => setRuleFor(ruleFrom(d))}>
+                          この店名のルールを作る
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {d.source !== 'manual' && d.reasons.length > 0 && (
+                    <p className="muted small paste-reason">
+                      {d.reasons.join(' ／ ')}
+                      {d.fixed && d.fixedName && !d.fixedCostId && '（固定費カテゴリとして扱います）'}
+                    </p>
+                  )}
+                  {d.source === 'guess' && d.reasons.length === 0 && <p className="muted small paste-reason">推定: 過去の同じ店名のカテゴリ</p>}
+                  {d.source === 'manual' && <p className="muted small paste-reason">確認画面で直した内容を優先します（ルールで上書きしません）</p>}
 
                   {isCredit && (
                     <PaymentMonthField d={d} method={method} locked={r.status === 'duplicate'} onChange={(pm) => patch(d.id, { paymentMonth: pm, ...(pm == null && { fillPaymentMonth: false }) })} />
@@ -569,6 +608,7 @@ export function PasteImport({ data }: Props) {
           </div>
         </>
       )}
+      {ruleFor && <RuleForm data={data} initial={ruleFor} onClose={() => setRuleFor(null)} />}
     </>
   )
 }

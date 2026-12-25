@@ -3,10 +3,12 @@ import { repo } from '../repo'
 import { billingOf, defaultPaymentMonth, entryPaymentMonth } from '../lib/billing'
 import { formatMD, todayYMD } from '../lib/dates'
 import { recognizeReceipt } from '../lib/receiptOcr'
-import { CATEGORIES, FIXED_CATEGORY, type Transaction } from '../lib/types'
+import { classify } from '../lib/classify'
+import { CATEGORIES, FIXED_CATEGORY, type CatSource, type ClassRule, type Nature, type Transaction } from '../lib/types'
 import type { AppData } from '../useData'
 import { useDemo } from '../demoMode'
 import { DemoNote } from './DemoNote'
+import { RuleForm } from './RuleForm'
 
 const LAST_METHOD_KEY = 'lastMethodId'
 
@@ -40,6 +42,10 @@ export function EntryForm({ data, initial, onClose }: Props) {
   const [memo, setMemo] = useState(initial?.memo ?? '')
   const [fixedCostId, setFixedCostId] = useState<string | undefined>(initial?.fixedCostId)
   const [plannedId, setPlannedId] = useState<string | undefined>(initial?.plannedId)
+  // 経常／一時と、カテゴリの決まり方（手で選んだら manual、分類ルールの提案を使ったら rule）
+  const [nature, setNature] = useState<Nature>(initial?.nature ?? 'regular')
+  const [catSource, setCatSource] = useState<CatSource | undefined>(initial?.catSource ?? (initial?.id ? undefined : 'manual'))
+  const [ruleFor, setRuleFor] = useState<Partial<ClassRule> | null>(null)
   // 引落月の操作。null: 未操作 / '': 解除 / 'yyyy-MM': 指定
   const [pmEdit, setPmEdit] = useState<string | null>(null)
   const [ocrBusy, setOcrBusy] = useState(false)
@@ -59,6 +65,20 @@ export function EntryForm({ data, initial, onClose }: Props) {
   const calculatedMonth = method && date ? defaultPaymentMonth(date, method) : null
   const billing = method && date ? billingOf(date, method, paymentMonth) : undefined
   const value = Number(amount.replace(/[^\d]/g, '')) * (refund ? -1 : 1)
+  // 分類ルールの提案（保存前の確認）。いまの分類と違うときだけ出す
+  const rules = data.settings.classRules ?? []
+  const suggestion = memo.trim() && value !== 0 && rules.length ? classify(rules, { memo, amount: value, methodName: method?.name }, data.fixedCosts) : null
+  const suggestedCategory = suggestion?.fixed ? FIXED_CATEGORY : suggestion?.category
+  const differs = !!suggestion && !!suggestedCategory && (suggestedCategory !== category || (suggestion.fixed && suggestion.fixedCostId != null && suggestion.fixedCostId !== fixedCostId) || suggestion.nature !== nature)
+  const applySuggestion = () => {
+    if (!suggestion || !suggestedCategory) return
+    setCategory(suggestedCategory)
+    setFixedCostId(suggestion.fixed ? suggestion.fixedCostId : undefined)
+    if (suggestion.fixedCostId) setPlannedId(undefined)
+    setNature(suggestion.nature)
+    setCatSource('rule')
+  }
+  const allCategories = [...new Set(rules.flatMap((r) => (r.category ? [r.category] : [])))].filter((c) => !(CATEGORIES as readonly string[]).includes(c))
   const canSave = value !== 0 && method && date
   const categoryChoices: string[] = [...CATEGORIES, FIXED_CATEGORY]
   if (!categoryChoices.includes(category)) categoryChoices.push(category)
@@ -75,6 +95,7 @@ export function EntryForm({ data, initial, onClose }: Props) {
   }
 
   const chooseFixed = (id: string | undefined) => {
+    setCatSource('manual')
     setFixedCostId(id)
     if (id) setPlannedId(undefined)
     const fc = data.fixedCosts.find((f) => f.id === id)
@@ -99,6 +120,8 @@ export function EntryForm({ data, initial, onClose }: Props) {
       plannedId,
       paymentMonth,
       importKey: initial?.importKey,
+      nature: nature === 'oneoff' ? 'oneoff' : undefined,
+      catSource,
     }
     if (editing) await repo.put('transactions', { ...tx, id: initial.id! })
     else await repo.add('transactions', tx)
@@ -258,11 +281,47 @@ export function EntryForm({ data, initial, onClose }: Props) {
             <span className="field-label">カテゴリ</span>
             <div className="chips">
               {categoryChoices.map((c) => (
-                <button key={c} className={`chip ${c === category ? 'on' : ''}`} onClick={() => setCategory(c)}>
+                <button key={c} className={`chip ${c === category ? 'on' : ''}`} onClick={() => { setCategory(c); setCatSource('manual') }}>
                   {c}
                 </button>
               ))}
             </div>
+          </div>
+        )}
+
+        {allCategories.length > 0 && fixedCostId == null && (
+          <label className="field">
+            <span className="field-label">ほかのカテゴリ（分類ルールのカテゴリ）</span>
+            <select value={allCategories.includes(category) ? category : ''} onChange={(e) => { if (e.target.value) { setCategory(e.target.value); setCatSource('manual') } }}>
+              <option value="">選ばない</option>
+              {allCategories.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        <div className="field">
+          <span className="field-label">経常／一時</span>
+          <div className="chips" role="tablist" aria-label="経常か一時か">
+            {([['regular', '経常'], ['oneoff', '一時']] as const).map(([v, l]) => (
+              <button key={v} role="tab" aria-selected={nature === v} className={`chip ${nature === v ? 'on' : ''}`} onClick={() => setNature(v)}>
+                {l}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {differs && suggestion && (
+          <div className="cf-warn" role="status">
+            {suggestion.reasons.map((r) => (
+              <p key={r}>{r}</p>
+            ))}
+            <button className="link-btn" onClick={applySuggestion}>
+              この分類にする
+            </button>
           </div>
         )}
 
@@ -276,6 +335,24 @@ export function EntryForm({ data, initial, onClose }: Props) {
             <input value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="任意" />
           </label>
         </div>
+
+        {memo.trim() && !demo && (
+          <button
+            className="link-btn"
+            onClick={() =>
+              setRuleFor({
+                keyword: memo.trim(),
+                nature,
+                ...(fixedCostId != null || category === FIXED_CATEGORY
+                  ? { result: 'fixed' as const, fixedName: data.fixedCosts.find((f) => f.id === fixedCostId)?.name ?? '' }
+                  : { result: 'category' as const, category }),
+              })
+            }
+          >
+            この店名のルールを作る
+          </button>
+        )}
+        {ruleFor && <RuleForm data={data} initial={ruleFor} onClose={() => setRuleFor(null)} />}
 
         <DemoNote />
         <div className="sheet-actions">

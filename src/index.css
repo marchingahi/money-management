@@ -375,4 +375,12 @@ button:active:not(:disabled) { opacity: 0.8; }
 .paste-detail { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .mismatch-summary { margin-top: 12px; display: flex; flex-direction: column; gap: 2px; }
 .pm-diff { color: var(--warn-text); font-weight: 600; }
+.rule-test { margin-top: 14px; }
+.rule-test .hint p { margin: 2px 0; }
+.rule-list li { align-items: flex-start; flex-wrap: wrap; }
+.rule-list .grow { gap: 4px; overflow-wrap: anywhere; }
+.rule-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; width: 100%; }
+.rule-actions .icon-btn { min-width: 44px; }
+.paste-names { margin-top: 4px; overflow-wrap: anywhere; }
+.paste-reason { margin-top: 4px; overflow-wrap: anywhere; }
 .refund-input { color: var(--neg); font-weight: 700; }

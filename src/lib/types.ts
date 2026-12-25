@@ -195,6 +195,42 @@ export interface Transaction {
   importKey?: string
   /** 予定の出費の支払いとして記録した場合の紐付け */
   plannedId?: string
+  /** 経常か一時か。未設定は経常として扱う（家計の計算には使わない。分類・点検用） */
+  nature?: Nature
+  /** カテゴリがどう決まったか（rule: 分類ルール / guess: 過去の同じ店名からの推定 / manual: 手で選んだ）。再適用で手修正を上書きしないための印 */
+  catSource?: CatSource
+}
+
+export type Nature = 'regular' | 'oneoff'
+export type CatSource = 'rule' | 'guess' | 'manual'
+
+/**
+ * 分類ルール。店名キーワード（表記ゆれを正規化して部分一致）・金額条件・支払い方法条件から、
+ * 固定費・カテゴリ・経常／一時を決める。結果が固定費・除外のルールを先に、カテゴリのルールをその後に、
+ * それぞれ優先順位の小さい順に見て、最初に一致したものを採用する。
+ */
+export interface ClassRule {
+  id: string
+  /** 優先順位（小さいほど先に判定） */
+  priority: number
+  /** 店名キーワード（全角半角・空白・大文字小文字の違いを無視して、部分一致） */
+  keyword: string
+  /** 金額条件: none=なし / exact=完全一致 / range=範囲（返金は絶対値で判定） */
+  amountMode: 'none' | 'exact' | 'range'
+  amountMin?: number
+  amountMax?: number
+  /** 支払い方法の名前に含まれる言葉（任意） */
+  methodKeyword?: string
+  /** 結果: fixed=固定費 / category=カテゴリ / exclude=除外（固定費にしない） */
+  result: 'fixed' | 'category' | 'exclude'
+  /** 固定費の項目名。アプリの固定費と名前が一致すれば紐付ける */
+  fixedName?: string
+  /** 固定費への明示的な紐付け（項目名より優先） */
+  fixedCostId?: string
+  category?: string
+  nature: Nature
+  enabled: boolean
+  note?: string
 }
 
 export interface Settings {
@@ -220,6 +256,8 @@ export interface Settings {
   savingsAccountId?: string
   /** 「固定費にしない」と選んだ支払い（店名|金額）。固定費の候補に出さない */
   fixedIgnored?: string[]
+  /** 分類ルール（Excel で管理していた固定費マッピング・臨時カテゴリなどを取り込める） */
+  classRules?: ClassRule[]
   /** 旧形式の口座残高（口座が 1 つだった頃）。移行後は使わない */
   balance?: number
   balanceDate?: YMD

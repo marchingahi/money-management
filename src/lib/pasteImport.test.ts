@@ -253,7 +253,7 @@ describe('planPaste（既存の明細との一致）', () => {
       d[1].fillCategory = true
     })
     // Excel の取り込みキーがある既存明細のキーは、そのまま残す
-    expect(p.updates).toEqual([{ id: 'x1', patch: { memo: '店名A', category: '食費' } }])
+    expect(p.updates).toEqual([{ id: 'x1', patch: { memo: '店名A', category: '食費', catSource: 'guess' } }])
   })
 
   it('取り込みキーを持たない手入力の既存明細に補うと、キーを付ける（次の貼り付けで重複と分かる）', () => {
@@ -396,7 +396,7 @@ describe('一括操作', () => {
     // 1件目: 既存は未分類・推定は食費 → 補える。2件目: 既存が外食 → 補えない
     expect(filled.map((x) => x.fillCategory)).toEqual([true, false, false])
     const out = planPaste(filled, card, existing, p.newestFirst)
-    expect(out.updates).toEqual([{ id: 'x1', patch: { category: '食費', importKey: expect.any(String) } }])
+    expect(out.updates).toEqual([{ id: 'x1', patch: { category: '食費', catSource: 'guess', importKey: expect.any(String) } }])
     // 解除
     const cleared = bulkFill(filled, r, 'category', false)
     expect(cleared.map((x) => x.fillCategory)).toEqual([false, false, false])

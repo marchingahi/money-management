@@ -1,7 +1,8 @@
 import { defaultPaymentMonth } from './billing'
+import { classify } from './classify'
 import { normalize, UNCATEGORIZED } from './excelImport'
 import { detectFixedCandidates } from './fixedDetect'
-import { FIXED_CATEGORY, type PaymentMethod, type Transaction, type YMD } from './types'
+import { FIXED_CATEGORY, type CatSource, type ClassRule, type FixedCost, type Nature, type PaymentMethod, type Transaction, type YMD } from './types'
 
 /**
  * カードの Web 会員メニューからコピーした明細（「店名 / 利用日 / 金額」の 3 行 1 組）を取り込む。
@@ -541,6 +542,18 @@ export interface PasteDraft {
   payType?: string
   /** 分割・リボなどで、ご利用金額とその月の請求額が同じとは限らない（初期状態では取り込まない） */
   caution: boolean
+  /** 経常か一時か（分類ルールで決まる。確認画面で変えられる） */
+  nature: Nature
+  /** 分類ルールで固定費にした場合の、アプリの固定費への紐付け（未紐付けなら固定費カテゴリのみ） */
+  fixedCostId?: string
+  /** 分類ルールの固定費項目名（アプリの固定費に見つからないときも、確認画面に出す） */
+  fixedName?: string
+  /** カテゴリ・固定費の決まり方（rule: 分類ルール / guess: 過去の同じ店名からの推定 / manual: 確認画面で直した）。無ければ未設定 */
+  source?: CatSource
+  /** 分類ルールの判定理由（確認画面に出す） */
+  reasons: string[]
+  /** 除外ルールに一致（固定費にしない） */
+  excluded: boolean
   /** エポス: 取消日 / 「ご利用内容」 / ルミネ: 割引前の額・海外利用の内容（確認画面の表示用） */
   cancelDate?: YMD
   detail?: string
@@ -573,10 +586,16 @@ export function buildDrafts(
   fixedIgnored: readonly string[] = [],
   /** 全明細の引落月の初期値（任意）。確認画面で明細ごとに変えられる */
   paymentMonth?: string,
+  /** 分類ルール（固定費マッピング・臨時カテゴリなど）。あれば、過去の店名からの推定より先に適用する */
+  opts?: { rules?: ClassRule[]; fixedCosts?: FixedCost[]; method?: PaymentMethod },
 ): PasteDraft[] {
   const drafts: PasteDraft[] = rows.map((r, i) => {
-    const guess = guessCategory(r.baseStore, existing)
-    const fixedByHistory = guess === FIXED_CATEGORY
+    const c = opts?.rules?.length ? classify(opts.rules, { memo: r.store, amount: r.amount, methodName: opts.method?.name }, opts.fixedCosts ?? []) : null
+    // 判定順序: 固定費マッピング → 臨時カテゴリ → 過去の同じ店名からの推定。ルールに一致した明細は、過去の推定では上書きしない
+    const guess = c?.category || c?.fixed ? undefined : guessCategory(r.baseStore, existing)
+    // 除外ルールに一致した明細は、過去の店名から固定費にもしない
+    const fixedByHistory = guess === FIXED_CATEGORY && !c?.excluded
+    const ruleCategory = c?.category
     return {
       id: i,
       line: r.line,
@@ -584,10 +603,16 @@ export function buildDrafts(
       note: r.note,
       date: r.date,
       amountText: String(r.amount),
-      category: guess && guess !== FIXED_CATEGORY ? guess : UNCATEGORIZED,
+      category: ruleCategory ?? (guess && guess !== FIXED_CATEGORY ? guess : UNCATEGORIZED),
       categoryGuessed: guess != null && guess !== FIXED_CATEGORY,
-      fixed: fixedByHistory,
+      fixed: !!c?.fixed || fixedByHistory,
       fixedGuessed: fixedByHistory,
+      nature: c?.nature ?? 'regular',
+      ...(c?.fixed && c.fixedCostId && { fixedCostId: c.fixedCostId }),
+      ...(c?.fixed && c.fixedName && { fixedName: c.fixedName }),
+      ...(c?.fixed || ruleCategory ? { source: 'rule' as const } : guess != null ? { source: 'guess' as const } : {}),
+      reasons: c?.reasons ?? [],
+      excluded: !!c?.excluded,
       fillMemo: false,
       fillCategory: false,
       fillPaymentMonth: false,
@@ -615,7 +640,8 @@ export function buildDrafts(
   for (const c of detectFixedCandidates([...existing, ...tentative.keys()], new Set(tentative.keys()), fixedIgnored)) {
     for (const t of c.txs) {
       const d = tentative.get(t)
-      if (d && !d.fixed) {
+      // 分類ルールに一致した明細（除外・カテゴリを含む）は、ルールの判断を優先し、連続した同額の候補では固定費にしない
+      if (d && !d.fixed && !d.excluded && d.reasons.length === 0) {
         d.fixed = true
         d.fixedGuessed = true
       }
@@ -739,7 +765,10 @@ export function resolveDrafts(
       claimed.add(candidate.id)
       const patch: Partial<Transaction> = {}
       if (d.fillMemo && canFillMemo(candidate)) patch.memo = d.store.trim()
-      if (d.fillCategory && canFillCategory(candidate, d)) patch.category = effectiveCategory(d)
+      if (d.fillCategory && canFillCategory(candidate, d)) {
+        patch.category = effectiveCategory(d)
+        if (d.source) patch.catSource = d.source
+      }
       if (d.fillPaymentMonth && canFillPaymentMonth(candidate, d, method)) patch.paymentMonth = d.paymentMonth
       const fills = Object.keys(patch).length > 0
       // 取り込みキーが無い既存の明細には付けておく（次に貼り付けたときに重複と分かる。Excel のキーがある明細は残す）
@@ -805,6 +834,9 @@ export function planPaste(
       category: d.fixed ? FIXED_CATEGORY : d.category,
       methodId: method.id!,
       memo: d.store.trim(),
+      ...(d.fixed && d.fixedCostId && { fixedCostId: d.fixedCostId }),
+      ...(d.nature === 'oneoff' && { nature: 'oneoff' as const }),
+      ...(d.source && (d.fixed || d.category !== UNCATEGORIZED) && { catSource: d.source }),
       ...(d.paymentMonth && method.kind === 'credit' && { paymentMonth: d.paymentMonth }),
       importKey: r.importKey,
     })

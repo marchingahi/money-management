@@ -1,4 +1,4 @@
-import { cycleEvents, isSettled, type CycleCashflow } from './budget'
+import { cycleEvents, isSettled, type CycleCashflow, type CycleEventsOf } from './budget'
 import { cycleOf, formatMD, type Cycle, type CycleRuleLike } from './dates'
 import type { Account, Adjustment, Prepayment, Settings, Transfer, YMD } from './types'
 
@@ -40,11 +40,19 @@ export function accountLedger(
   adjustments: Adjustment[] = [],
   prepayments: Prepayment[] = [],
 ): Ledger | null {
+  return ledgerFromEvents(
+    account,
+    cashflows.map((cf) => ({ cycle: cf.cycle, events: cycleEvents(cf, accounts, settings, transfers, adjustments, prepayments) })),
+  )
+}
+
+/** 入出金イベントの流れ（コアの `stream`）から、口座の残高の推移を作る */
+export function ledgerFromEvents(account: Account & { id: string }, stream: CycleEventsOf[]): Ledger | null {
   if (account.balance == null || !account.balanceDate) return null
   let balance = account.balance
   const entries: LedgerEntry[] = []
-  for (const cf of cashflows) {
-    for (const e of cycleEvents(cf, accounts, settings, transfers, adjustments, prepayments)) {
+  for (const { events } of stream) {
+    for (const e of events) {
       if (e.accountId !== account.id) continue
       const settled = isSettled(e, account)
       if (!settled) balance += e.amount

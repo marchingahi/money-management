@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { backupToDataSet } from '../db'
-import { budgetImpactFor, cashflowFor, cycleEvents, isSettled, outflows, projectAccounts, summarize } from './budget'
+import { cashflowFor, cycleEvents, isSettled, outflows, projectAccounts, summarize } from './budget'
+import { budgetImpactFor } from './core'
 import { cycleOf } from './dates'
 import type { Account, ExtraIncome, Member, PaymentMethod, Settings, Transaction } from './types'
 

@@ -147,6 +147,20 @@ export function s10(settled: boolean): AppData {
   return { ...base, fixedCosts: [...base.fixedCosts, { id: 'class', name: '習い事', amount: 10000, day: 5, methodId: 'd' }] }
 }
 
+/**
+ * S11: 口座を指定した固定費（保険 6,000円、カードXの請求だが引落は給与口座A）と、その請求への事前支払い。
+ * 段階2で直した「確定済みの引落の請求キーが口座の指定を含まない」問題の再現用。
+ */
+export function s11(): AppData {
+  const d = s1()
+  return {
+    ...d,
+    fixedCosts: [...d.fixedCosts, { id: 'ins', name: '保険', amount: 6000, day: 12, methodId: 'x', accountId: 'A' }],
+    transactions: [...d.transactions, tx('2026-10-12', 6000, 'x', { category: '固定費', fixedCostId: 'ins' })],
+    prepayments: [{ id: 'p1', billKey: 'out:x@2026-11-10#A', methodName: 'カードX', paymentDate: '2026-11-10', amount: 2000, paidDate: '2026-11-06', accountId: 'A', memo: '' }],
+  }
+}
+
 export const ALL_SCENARIOS: [string, () => AppData][] = [
   ['S1', s1],
   ['S2', s2],
@@ -161,4 +175,5 @@ export const ALL_SCENARIOS: [string, () => AppData][] = [
   ['S9', s9],
   ['S10a', () => s10(true)],
   ['S10b', () => s10(false)],
+  ['S11', s11],
 ]

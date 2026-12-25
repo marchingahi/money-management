@@ -1,5 +1,6 @@
-import { cashflowFor, outflows, projectAccounts, shortageKind } from './budget'
-import { cycleOf, cycleRule, shiftCycle, type Cycle } from './dates'
+import { shortageKind } from './budget'
+import { buildCore } from './core'
+import type { Cycle } from './dates'
 import type { AppData } from '../useData'
 import type { YMD } from './types'
 
@@ -33,24 +34,10 @@ export interface Outlook {
 export const OUTLOOK_CYCLES = 12
 
 export function buildOutlook(data: AppData, today: YMD, count = OUTLOOK_CYCLES): Outlook {
-  const { settings, members, incomes, accounts, methods, fixedCosts, transactions, transfers, planned, extraIncomes, adjustments, prepayments } = data
-  const rule = cycleRule(settings)
-  const cycle = cycleOf(today, rule)
-  const cycles = Array.from({ length: count }, (_, n) => shiftCycle(cycle, n, rule))
-  const flows = outflows(today, methods, transactions, fixedCosts, cycles, planned)
-
-  // 口座残高の入力日が今のサイクルより前なら、そこから今のサイクルの手前まで（最大 6 回分）も繰越の計算に使う
-  const oldestBalance = accounts.flatMap((a) => (a.balance != null && a.balanceDate ? [a.balanceDate] : [])).sort()[0]
-  const lead: Cycle[] = []
-  if (oldestBalance && oldestBalance < cycle.start) {
-    for (let n = -1; n >= -6 && shiftCycle(cycle, n + 1, rule).start > oldestBalance; n--) {
-      lead.unshift(shiftCycle(cycle, n, rule))
-    }
-  }
-
-  const toCashflow = (c: Cycle) => cashflowFor(c, members, incomes, flows, settings, extraIncomes)
-  const cfs = cycles.map(toCashflow)
-  const carries = projectAccounts([...lead.map(toCashflow), ...cfs], accounts, settings, transfers, adjustments, prepayments)?.slice(lead.length) ?? null
+  // ホーム・給料ごとの残りと同じコアから取り出す（組み立ては core.ts に 1 本）
+  const core = buildCore(data, today, { count })
+  const cfs = core.cashflows.slice(core.lead.length)
+  const carries = core.carries
 
   const rows = cfs.map((cf, i): OutlookRow => {
     const carry = carries?.[i]

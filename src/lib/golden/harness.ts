@@ -1,12 +1,14 @@
 /**
- * 中核の数字を「ホーム画面と同じ組み立て方」で取り出す、テスト用の集計器（段階0・設計見直し）。
+ * 中核の数字を取り出す、テスト用の集計器（段階0・設計見直し）。
  *
- * - 本番コードは変更しない。`Home.tsx` / `CashflowCard.tsx` が行っている組み立てを、そのままここに写している。
- *   （この写しが必要なこと自体が、設計見直しで挙げた「組み立ての重複」の証拠。段階2で `buildCore()` に置き換える）
+ * - 段階0では、ホーム・給料ごとの残りの組み立てを写していた。段階2で、本番と同じコア（lib/core.ts）から取り出す形に置き換えた
+ *   （段階0の期待値は変えず、すべて通ることで、置き換えで数字が変わらないことを確認している）。
+ *   段階2より前の組み立ては legacyAssemble.ts に凍結して残し、core.test.ts で同じ結果になることを確認する。
  * - 返す形は、画面に出る数字だけを並べた、素朴な JSON 風のオブジェクト。ゴールデンテストで丸ごと比べる。
  */
-import { accountOfOutflow, budgetIncomeCycle, cashflowFor, cycleEvents, debitAmount, outflows, projectAccounts, shortageKind, summarize, type CycleCarry } from '../budget'
-import { cycleOf, cycleRule, fromYMD, shiftCycle, toYMD, type Cycle } from '../dates'
+import { accountOfOutflow, debitAmount, shortageKind } from '../budget'
+import { buildCore } from '../core'
+import { fromYMD, toYMD } from '../dates'
 import { addDays } from 'date-fns'
 import type { AppData } from '../../useData'
 import type { YMD } from '../types'
@@ -37,25 +39,10 @@ export interface Snapshot {
   futureCredit: { confirmed: number; estimated: number }
 }
 
-/** 今サイクル・次・次々回の組み立て（Home.tsx と同じ） */
+/** 今サイクル・次・次々回の組み立て（コア lib/core.ts から取り出す） */
 export function assemble(data: AppData, today: YMD) {
-  const { settings, members, incomes, accounts, methods, fixedCosts, transactions, transfers, planned, extraIncomes, adjustments, prepayments } = data
-  const rule = cycleRule(settings)
-  const cycle = cycleOf(today, rule)
-  const incomeCycle = budgetIncomeCycle(cycle, settings)
-  const s = summarize(cycle, today, members, incomes, fixedCosts, transactions, settings, incomeCycle, planned, methods, extraIncomes, prepayments)
-  const cycles = [0, 1, 2].map((n) => shiftCycle(cycle, n, rule))
-  const flows = outflows(today, methods, transactions, fixedCosts, cycles, planned)
-  const oldestBalance = accounts.flatMap((a) => (a.balance != null && a.balanceDate ? [a.balanceDate] : [])).sort()[0]
-  const lead: Cycle[] = []
-  if (oldestBalance && oldestBalance < cycle.start) {
-    for (let n = -1; n >= -6 && shiftCycle(cycle, n + 1, rule).start > oldestBalance; n--) lead.unshift(shiftCycle(cycle, n, rule))
-  }
-  const toCf = (c: Cycle) => cashflowFor(c, members, incomes, flows, settings, extraIncomes)
-  const cfs = cycles.map(toCf)
-  const carriesAll = projectAccounts([...lead.map(toCf), ...cfs], accounts, settings, transfers, adjustments, prepayments)
-  const carries: CycleCarry[] | null = carriesAll?.slice(lead.length) ?? null
-  return { cycle, incomeCycle, s, cycles, flows, lead, cfs, carries }
+  const core = buildCore(data, today)
+  return { cycle: core.cycle, incomeCycle: core.incomeCycle, s: core.summary, cycles: core.cycles, flows: core.flows, lead: core.lead, cfs: core.cashflows.slice(core.lead.length), carries: core.carries }
 }
 
 export function snapshot(data: AppData, today: YMD): Snapshot {
@@ -114,9 +101,8 @@ export function snapshot(data: AppData, today: YMD): Snapshot {
   }
 }
 
-/** 各サイクルの口座イベント（不変条件テスト用） */
+/** 各サイクルの口座イベント（不変条件テスト用。今回・次・次々回の分） */
 export function eventsOf(data: AppData, today: YMD) {
-  const { cfs } = assemble(data, today)
-  const { accounts, settings, transfers, adjustments, prepayments } = data
-  return cfs.map((cf) => cycleEvents(cf, accounts, settings, transfers, adjustments, prepayments))
+  const core = buildCore(data, today)
+  return core.stream.slice(core.lead.length).map((c) => c.events)
 }

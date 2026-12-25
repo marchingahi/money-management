@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { accountOfOutflow, budgetIncomeCycle, debitAmount, prepaidFor, inCycle, outflowKey, outflows, summarize, type IncomeStatus } from '../lib/budget'
-import { cycleOf, cycleRule, formatMD, fromYMD, shiftCycle, todayYMD } from '../lib/dates'
+import { accountOfOutflow, debitAmount, prepaidFor, inCycle, outflowKey, type IncomeStatus } from '../lib/budget'
+import { buildCore } from '../lib/core'
+import { formatMD, fromYMD, todayYMD } from '../lib/dates'
 import { FIXED_CATEGORY, type Transaction } from '../lib/types'
 import { dayLabel, yen, type AppData } from '../useData'
 import { CardTimingCard } from './CardTimingCard'
@@ -17,29 +18,13 @@ interface Props {
 }
 
 export function Home({ data, onEntry }: Props) {
-  const { settings, members, incomes, methods, fixedCosts, transactions } = data
+  const { members, methods, transactions } = data
   const [showBreakdown, toggleBreakdown] = useOpen('hero-breakdown')
   const [editingIncome, setEditingIncome] = useState<IncomeStatus | null>(null)
   const today = todayYMD()
-  const cycle = cycleOf(today, cycleRule(settings))
-  const incomeCycle = budgetIncomeCycle(cycle, settings)
-  const s = summarize(cycle, today, members, incomes, fixedCosts, transactions, settings, incomeCycle, data.planned, methods, data.extraIncomes, data.prepayments)
-  const cycles = [0, 1, 2].map((n) => shiftCycle(cycle, n, cycleRule(settings)))
-  const flows = outflows(today, methods, transactions, fixedCosts, cycles, data.planned)
-  // 口座残高の入力日が今のサイクルより前なら、そこから今のサイクルの手前まで（最大6回分）も繰越の計算に使う
-  const oldestBalance = data.accounts
-    .flatMap((a) => (a.balance != null && a.balanceDate ? [a.balanceDate] : []))
-    .sort()[0]
-  const leadCycles: typeof cycles = []
-  if (oldestBalance && oldestBalance < cycle.start) {
-    for (let n = -1; n >= -6 && shiftCycle(cycle, n + 1, cycleRule(settings)).start > oldestBalance; n--) {
-      leadCycles.unshift(shiftCycle(cycle, n, cycleRule(settings)))
-    }
-  }
-  // 引落予定: クレジットの請求と、口座から引き落とされる現金払い・固定費（口座を使わない現金は除く）
-  const billings = flows.filter(
-    (o) => o.paymentDate >= today && (o.method.kind === 'credit' || accountOfOutflow(o, data.accounts) != null),
-  )
+  // 数字の組み立ては、コア（lib/core.ts）に 1 本。ここでは取り出すだけ
+  const core = buildCore(data, today)
+  const { cycle, incomeCycle, summary: s, billings } = core
   const memberName = (id?: string) => members.find((m) => m.id === id)?.name
   const methodName = (id: string) => methods.find((m) => m.id === id)?.name ?? '（削除済み）'
   const usedRatio = s.budget > 0 ? Math.min(s.spent / s.budget, 1) : 1
@@ -142,7 +127,7 @@ export function Home({ data, onEntry }: Props) {
                     <dd>−{yen(s.committedTotal)}</dd>
                   </div>
                   {s.committed.map((c) => (
-                    <div key={`${c.method.id}-${c.paymentDate}`} className="sub">
+                    <div key={`${c.method.id}-${c.paymentDate}-${c.accountId ?? ''}`} className="sub">
                       <dt>
                         {c.method.name}（{formatMD(c.paymentDate)}引落）
                       </dt>
@@ -160,7 +145,7 @@ export function Home({ data, onEntry }: Props) {
         )}
       </section>
       {!needsSetup && <CardTimingCard data={data} today={today} cycle={cycle} />}
-      {!needsSetup && <CashflowCard data={data} cycles={cycles} leadCycles={leadCycles} flows={flows} onEditTx={onEntry} />}
+      {!needsSetup && <CashflowCard data={data} core={core} onEditTx={onEntry} />}
       {!needsSetup && <OutlookCard data={data} today={today} />}
       <PlannedCard data={data} cycle={cycle} statuses={s.planned} total={s.plannedTotal} onPay={onEntry} />
 

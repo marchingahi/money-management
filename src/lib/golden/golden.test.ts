@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { snapshot, type Snapshot } from './harness'
-import { TODAY, s1, s2, s3, s4, s5, s6, s6b, s7, s8, s8b, s9, s10 } from './scenarios'
+import { TODAY, s1, s2, s3, s4, s5, s6, s6b, s7, s8, s8b, s9, s10, s11 } from './scenarios'
 
 const D = { c0: '2026-10-25', c1: '2026-11-25', c2: '2026-12-25' }
 const clean = { shortages: [], transferSuggestions: [] }
@@ -262,6 +262,33 @@ const EXPECTED: [string, () => ReturnType<typeof s1>, Snapshot][] = [
         S1.billings[3],
         ['2027-01-05', '口座引落', 10000, 10000, true, 'A'],
       ],
+    },
+  ],
+  [
+    'S11 口座を指定した固定費のカード請求と、その請求への事前支払い（段階2で数字が変わるシナリオ）',
+    s11,
+    {
+      ...S1,
+      // 段階2より前: 確定済みの引落は 11/10 の 1 行・16,000円（口座指定の請求を混ぜ、事前支払い 2,000円を差し引けていなかった）→ 実質 163,000円
+      // 段階2: 出金（outflowKey）と同じく、口座指定の請求は別の行。事前支払い 2,000円を差し引いて 4,000円 → 実質 165,000円
+      home: { budget: 184000, spent: 5000, remaining: 179000, committedTotal: 14000, realRemaining: 165000, fixedTotal: 86000, plannedTotal: 0, committed: [['2026-11-10', 10000], ['2026-11-10', 4000]] },
+      cashflow: cf(174000, 159000, 184000, [96000, 111000, 86000]),
+      carry: carry([
+        [D.c0, 500000, 484000, { A: [400000, 394000], B: [100000, 90000] }],
+        [D.c1, 484000, 643000, { A: [394000, 578000], B: [90000, 65000] }],
+        [D.c2, 643000, 827000, { A: [578000, 762000], B: [65000, 65000] }],
+      ]),
+      billings: [
+        ['2026-11-10', 'カードX', 10000, 10000, true, 'B'],
+        ['2026-11-10', 'カードX', 6000, 4000, true, 'A'],
+        S1.billings[1],
+        ['2026-12-10', 'カードX', 25000, 25000, false, 'B'],
+        ['2026-12-10', 'カードX', 6000, 6000, false, 'A'],
+        S1.billings[3],
+        ['2027-01-12', 'カードX', 6000, 6000, false, 'A'],
+        ['2027-02-10', 'カードX', 6000, 6000, false, 'A'],
+      ],
+      futureCredit: { confirmed: 16000, estimated: 43000 },
     },
   ],
 ]

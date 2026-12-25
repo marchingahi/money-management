@@ -1,6 +1,6 @@
 import { useMemo, useState, type ChangeEvent } from 'react'
 import { repo } from '../repo'
-import { budgetImpactFor, type BudgetImpact } from '../lib/budget'
+import { budgetImpactFor, type BudgetImpact } from '../lib/core'
 import { formatMD, todayYMD } from '../lib/dates'
 import { FIXED_CATEGORY, type Transaction } from '../lib/types'
 import { detectFixedCandidates } from '../lib/fixedDetect'

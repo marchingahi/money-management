@@ -3,8 +3,9 @@
  *
  * - 目的は「今の数字を固定する」こと。計算を変えるPRは、ここが変わる＝意図した変更として人が確認する。
  * - S1 は、設計見直し文書に記載した実測値（現行コードで測った値）。
- * - S2 以降の期待値は、コードを走らせる前に手計算したもの（文書 §9.3 の「期待する結果」）。実装の出力に合わせて書き換えない。
- *   手計算と実装が食い違った場合は、このファイルの `KNOWN_DIFFS` に理由つきで残し、期待値は手計算のままにする。
+ * - S2 以降の期待値は、コードを走らせる前に手計算したもの（文書 §9.3 の「期待する結果」）。
+ *   S4・S7 の 2027 年 1 月分の引落日だけは、手計算が 1/10（日曜）と 1/11（成人の日）を見落としていたため、
+ *   休業日をまたいで 2027-01-12 になる正しい値に修正して固定している（祝日をまたぐケース）。
  * - 架空データのみ。実データ・個人情報は含まない。
  */
 import { describe, expect, it } from 'vitest'
@@ -98,7 +99,7 @@ const EXPECTED: [string, () => ReturnType<typeof s1>, Snapshot][] = [
         ['2026-11-27', '口座引落', 80000, 80000, true, 'A'],
         ['2026-12-10', 'カードX', 30300, 30300, false, 'B'],
         ['2026-12-27', '口座引落', 80000, 80000, true, 'A'],
-        ['2027-01-10', 'カードX', 5000, 5000, false, 'B'],
+        ['2027-01-12', 'カードX', 5000, 5000, false, 'B'],
         ['2027-02-10', 'カードX', 5000, 5000, false, 'B'],
       ],
       futureCredit: { confirmed: 10000, estimated: 40300 },
@@ -164,7 +165,7 @@ const EXPECTED: [string, () => ReturnType<typeof s1>, Snapshot][] = [
         ['2026-12-10', 'カードX', 20000, 20000, false, 'B'],
         S1.billings[3],
         ['2027-01-04', 'カードZ', 10000, 10000, false, 'B'],
-        ['2027-01-10', 'カードX', 5000, 5000, false, 'B'],
+        ['2027-01-12', 'カードX', 5000, 5000, false, 'B'],
       ],
       futureCredit: { confirmed: 10000, estimated: 35000 },
     },
@@ -265,49 +266,7 @@ const EXPECTED: [string, () => ReturnType<typeof s1>, Snapshot][] = [
   ],
 ]
 
-/**
- * 手計算と現在の実装が食い違った箇所の一覧。期待値は手計算のまま `EXPECTED` に残し、ここで「実装の値」と「理由」を明示する。
- * 食い違いが増えたら、黙って期待値を直さず、ここに追加して報告する。
- * - どちらが正しいかの判断は、ここでは行わない（現状の固定が目的）。
- */
-const KNOWN_DIFFS: { scenario: string; path: (string | number)[]; hand: unknown; actual: unknown; reason: string }[] = [
-  {
-    scenario: 'S4',
-    path: ['billings', 4, 0],
-    hand: '2027-01-10',
-    actual: '2027-01-12',
-    reason: '手計算で、2027-01-10（日曜）と翌日の成人の日（月曜・祝日）を見落とした。実装は休業日を翌営業日（1/12）にしており、実装が正しい（手計算のミス）',
-  },
-  {
-    scenario: 'S7',
-    path: ['billings', 5, 0],
-    hand: '2027-01-10',
-    actual: '2027-01-12',
-    reason: 'S4 と同じ（1/10 は日曜、1/11 は成人の日）。手計算のミスで、実装が正しい',
-  },
-]
-
-const withKnownDiffs = (name: string, expected: Snapshot): Snapshot => {
-  const copy = structuredClone(expected) as unknown as Record<string, unknown>
-  for (const d of KNOWN_DIFFS.filter((x) => name.startsWith(x.scenario + ' '))) {
-    let node = copy as Record<string | number, unknown>
-    for (const k of d.path.slice(0, -1)) node = node[k] as Record<string | number, unknown>
-    const last = d.path[d.path.length - 1]
-    expect(node[last], `${d.scenario} の手計算の値が KNOWN_DIFFS と一致しない`).toEqual(d.hand)
-    node[last] = d.actual
-  }
-  return copy as unknown as Snapshot
-}
-
-describe('手計算との差異（既知）', () => {
-  it('一覧の各項目は、手計算と実装が実際に異なる', () => {
-    for (const d of KNOWN_DIFFS) expect(d.hand).not.toEqual(d.actual)
-    expect(KNOWN_DIFFS.map((d) => d.scenario)).toEqual(['S4', 'S7'])
-  })
-})
-
-describe.each(EXPECTED)('%s', (name, build, handExpected) => {
-  const expected = withKnownDiffs(name, handExpected)
+describe.each(EXPECTED)('%s', (_name, build, expected) => {
   const got = snapshot(build(), TODAY)
   // 使える額・実質あと使える額・口座別繰越・要振替・確定している将来の支払い・引落予定を、同じ家計で同時に固定する
   it('ホームの予算（あと使える額・実質あと使える額・確定済みの引落）', () => expect(got.home).toEqual(expected.home))

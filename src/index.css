@@ -372,4 +372,5 @@ button:active:not(:disabled) { opacity: 0.8; }
 .paste-match { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .paste-unparsed { margin: 12px 0 0; }
 .paste-unparsed .skipped { margin: 4px 0 0; padding-left: 18px; word-break: break-all; }
+.paste-detail { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .refund-input { color: var(--neg); font-weight: 700; }

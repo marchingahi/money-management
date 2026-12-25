@@ -8,6 +8,8 @@ import {
   bulkInclude,
   buildDrafts,
   canFillCategory,
+  detectFormat,
+  isOtherCard,
   resolveDrafts,
   guessCategory,
   looksLikeRefund,
@@ -624,5 +626,689 @@ describe('キャンセル明細の重複判定の互換性', () => {
       d[0].store = 'ニトリネット（キャンセル）'
     })
     expect(kept.adds[0].importKey).toBe('paste|paypay|2026-12-18|ニトリネット|-13931#1')
+  })
+})
+
+describe('三井住友カード（Olive）形式', () => {
+  const HEADER = [
+    'ご利用日\tご利用店名 ※\tカード\t支払区分\t分割',
+    '回数\t支払',
+    '予定月\tご利用金額\t（お支払い総額）\t（内手数料）',
+    '現地通貨額\t略称\t換算レート\t換算日',
+  ].join('\n')
+  const row = (d: string, store: string, amount: string, extra: { card?: string; type?: string; inst?: string; month?: string; tail?: string } = {}) =>
+    [d, store, extra.card ?? 'ご本人', extra.type ?? '1回払い', extra.inst ?? '', extra.month ?? '27/01', amount, extra.tail ?? ''].join('\t')
+  // 店名は架空。10件・合計14,488円・全件 2027年1月払い
+  const TEN = [
+    row('26/12/20', 'タッチ決済交通利用（中部）／ＮＦＣ', '480'),
+    row('26/12/20', 'セブン－イレブン', '1,422'),
+    row('26/12/18', 'スターバックス コーヒー ジャパン', '3,000'),
+    row('26/12/17', 'ドラッグストアＡ', '2,280'),
+    row('26/12/15', 'ネットショップＢ', '1,980'),
+    row('26/12/15', 'ネットショップＢ', '1,980'),
+    row('26/12/12', '書店Ｃ', '1,100'),
+    row('26/12/10', 'ランチ店Ｄ', '850'),
+    row('26/12/08', 'ガソリンスタンドＥ', '600'),
+    row('26/12/05', 'コンビニＦ', '796'),
+  ].join('\n')
+  const TEXT = `${HEADER}\n${TEN}\n\n`
+
+  it('同じ貼り付け欄で形式を自動判定する（PayPay 形式は従来どおり）', () => {
+    expect(detectFormat(TEXT)).toBe('smbc')
+    expect(parseStatement(TEXT).format).toBe('smbc')
+    expect(parseStatement(SAMPLE).format).toBe('paypay')
+    expect(detectFormat('店\n2026年12月22日\n200円')).toBe('paypay')
+  })
+
+  it('10件・合計14,488円・全件2027年1月払いとして読める（見出しの改行・空行・末尾の空欄は無視）', () => {
+    const p = parseStatement(TEXT)
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(10)
+    expect(p.rows.reduce((s, r) => s + r.amount, 0)).toBe(14488)
+    expect(p.rows.every((r) => r.paymentMonth === '2027-01')).toBe(true)
+    expect(p.newestFirst).toBe(true)
+    expect(p.rows[0]).toMatchObject({ date: '2026-12-20', amount: 480, card: 'ご本人', payType: '1回払い' })
+  })
+
+  it('店名は明細どおり（全角のまま）メモに残り、比較・推定・重複判定では正規化する', () => {
+    const p = parseStatement(TEXT)
+    expect(p.rows[1].store).toBe('セブン－イレブン')
+    const history = [tx({ id: 'h', memo: 'セブン-イレブン', category: '食費' })]
+    const d = buildDrafts(p.rows, history)
+    expect(d[1]).toMatchObject({ category: '食費', categoryGuessed: true })
+    const out = planPaste(d, card, [], p.newestFirst)
+    expect(out.adds[1].memo).toBe('セブン－イレブン')
+    expect(out.adds[1].importKey).toBe('paste|paypay|2026-12-20|セブン-イレブン|1422#1')
+  })
+
+  it('支払予定月は明細ごとの paymentMonth になり、貼り付け前の指定より優先される', () => {
+    const p = parseStatement(`${row('26/12/20', '店A', '100')}\n${row('26/12/19', '店B', '200', { month: '27/02' })}\n${row('26/12/18', '店C', '300', { month: '' })}`)
+    const d = buildDrafts(p.rows, [], [], '2027-03')
+    expect(d.map((x) => x.paymentMonth)).toEqual(['2027-01', '2027-02', '2027-03'])
+    expect(d.map((x) => x.initialPaymentMonth)).toEqual(['2027-01', '2027-02', '2027-03'])
+    const out = planPaste(d, card, [], p.newestFirst)
+    expect(out.adds.map((t) => t.paymentMonth)).toEqual(['2027-01', '2027-02', '2027-03'])
+  })
+
+  it('カンマ付き・全角数字・マイナス金額を読み取る', () => {
+    const p = parseStatement([row('26/12/20', 'A', '12,345'), row('26/12/19', 'B', '１，２００'), row('26/12/18', '返金店', '-1,200'), row('26/12/17', 'C', '▲300')].join('\n'))
+    expect(p.rows.map((r) => r.amount)).toEqual([12345, 1200, -1200, -300])
+    const d = buildDrafts(p.rows, [])
+    expect(planPaste(d, card, [], true).adds[2].amount).toBe(-1200)
+  })
+
+  it('海外利用で後ろの列に値があっても、ご利用金額を取り違えない', () => {
+    const p = parseStatement(row('26/12/03', 'OVERSEAS SHOP', '5,000', { tail: '5,100\t100\t35.00\tUSD\t142.86\t26/12/01' }))
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(1)
+    expect(p.rows[0].amount).toBe(5000)
+  })
+
+  it('カードがご本人以外・支払区分が1回払い以外の明細も落とさず、分割等は初期状態で取り込まない', () => {
+    const p = parseStatement(
+      [row('26/12/20', '家族の買い物', '800', { card: 'ご家族' }), row('26/12/19', '分割の買い物', '30,000', { type: '3回払い', inst: '3' }), row('26/12/18', 'リボの買い物', '10,000', { type: 'リボ払い' }), row('26/12/17', '通常', '500')].join('\n'),
+    )
+    expect(p.rows).toHaveLength(4)
+    const d = buildDrafts(p.rows, [])
+    expect(isOtherCard(d[0].card)).toBe(true)
+    expect(d[0].caution).toBe(false)
+    expect(d[1]).toMatchObject({ caution: true, include: false, payType: '3回払い' })
+    expect(d[2]).toMatchObject({ caution: true, include: false })
+    expect(d[3]).toMatchObject({ caution: false })
+    const out = planPaste(d, card, [], p.newestFirst)
+    expect(out.adds.map((t) => t.memo)).toEqual(['家族の買い物', '通常'])
+    // 金額は月額に変換しない
+    expect(d[1].amountText).toBe('30000')
+    // 「新規をすべて取り込む」でも、分割・リボは対象にしない（明細ごとに選ぶ）
+    const r = resolveDrafts(d, 'paypay', [], p.newestFirst, card)
+    expect(bulkInclude(d, r, true).map((x) => x.include)).toEqual([true, false, false, true])
+    // 明細ごとに選べば取り込める
+    d[1].include = true
+    expect(planPaste(d, card, [], p.newestFirst).adds.map((t) => t.memo)).toContain('分割の買い物')
+  })
+
+  it('解析できない行は、件数と内容が残る', () => {
+    const p = parseStatement(`${HEADER}\n${row('26/12/20', '店A', '100')}\n謎の行\n26/13/40\t店B\tご本人\t1回払い\t\t27/01\t200\t\n${row('26/12/18', '金額なし', '')}`)
+    expect(p.rows).toHaveLength(1)
+    expect(p.unparsed.map((u) => u.text)).toEqual(['謎の行', '26/13/40 店B ご本人 1回払い 27/01 200', '26/12/18 金額なし ご本人 1回払い 27/01'])
+  })
+
+  it('再貼り付けしても二重登録されない。同じ日・同じ店・同じ金額の2件は出現順で区別される', () => {
+    const first = plan(TEXT)
+    expect(first.adds).toHaveLength(10)
+    expect(first.adds.filter((t) => t.memo === 'ネットショップＢ').map((t) => t.importKey).sort()).toEqual([
+      'paste|paypay|2026-12-15|ネットショップb|1980#1',
+      'paste|paypay|2026-12-15|ネットショップb|1980#2',
+    ])
+    const again = plan(TEXT, first.adds)
+    expect(again.adds).toHaveLength(0)
+    expect(again.counts.duplicate).toBe(10)
+  })
+
+  it('既存のExcel取り込み分・手入力分と一致するものは「登録済みの可能性」として取り込まない', () => {
+    const manual = tx({ id: 'm1', date: '2026-12-20', amount: 480, memo: '', category: UNCATEGORIZED })
+    const out = plan(TEXT, [manual])
+    expect(out.counts.maybe).toBe(1)
+    expect(out.adds).toHaveLength(9)
+  })
+
+  it('支払予定月が計算上の引落月と違うと「計算と違う」になる（12/20利用は計算では2027年1月）', () => {
+    expect(paymentMonthInfo({ date: '2026-12-20', paymentMonth: '2027-01' }, card).differs).toBe(false)
+    expect(paymentMonthInfo({ date: '2026-12-20', paymentMonth: '2027-02' }, card).differs).toBe(true)
+  })
+
+  it('PayPay形式の既存の解析は変わらない', () => {
+    const p = parseStatement(SAMPLE)
+    expect(p.format).toBe('paypay')
+    expect(p.rows.map((r) => r.amount)).toEqual([200, 1400])
+    expect(p.rows.every((r) => r.paymentMonth === undefined)).toBe(true)
+  })
+})
+
+describe('JCBカードW／JALカード形式（日付・店名・支払区分・金額の4行1組）', () => {
+  const HEADER = 'ご利用日\nご利用先など\n支払区分\nご利用金額\n'
+  // 店名は架空。5件・合計1,910円
+  const FIVE = `${HEADER}2026/12/21
+店名A
+1回払い
+500円
+
+2026/12/21
+店名B
+1回払い
+240円
+
+2026/12/20
+店名Ｃ
+1回払い
+780円
+
+2026/12/19
+店名D
+1回払い
+190円
+
+2026/12/18
+店名D
+1回払い
+200円
+`
+  const jcb = { id: 'jcb', name: 'JCB W', kind: 'credit', closingDay: 15, paymentDay: 10, monthOffset: 1 } as PaymentMethod
+  const jal = { id: 'jal', name: 'JALカード', kind: 'credit', closingDay: 15, paymentDay: 10, monthOffset: 1 } as PaymentMethod
+  const planFor = (m: PaymentMethod, text: string, existing: (Transaction & { id: string })[] = [], month?: string, tweak?: (d: PasteDraft[]) => void) => {
+    const p = parseStatement(text)
+    const d = buildDrafts(p.rows, existing, [], month)
+    tweak?.(d)
+    return planPaste(d, m, existing, p.newestFirst)
+  }
+
+  it('3つの形式を自動判定する', () => {
+    expect(detectFormat(FIVE)).toBe('jcb')
+    expect(parseStatement(FIVE).format).toBe('jcb')
+    expect(detectFormat(SAMPLE)).toBe('paypay')
+    expect(detectFormat('26/12/20\t店\tご本人\t1回払い\t\t27/01\t480\t')).toBe('smbc')
+  })
+
+  it('見出し4行・空行を無視して、5件・合計1,910円として読める', () => {
+    const p = parseStatement(FIVE)
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(5)
+    expect(p.rows.reduce((s, r) => s + r.amount, 0)).toBe(1910)
+    expect(p.rows[0]).toMatchObject({ date: '2026-12-21', store: '店名A', amount: 500, payType: '1回払い' })
+    expect(p.newestFirst).toBe(true)
+  })
+
+  it('店名は明細どおり（全角のまま）メモに残り、比較・推定・重複判定では正規化する', () => {
+    const p = parseStatement(FIVE)
+    expect(p.rows[2].store).toBe('店名Ｃ')
+    const history = [tx({ id: 'h', memo: '店名C', category: '外食' })]
+    const d = buildDrafts(p.rows, history)
+    expect(d[2]).toMatchObject({ category: '外食', categoryGuessed: true })
+    const out = planPaste(d, jcb, [], p.newestFirst)
+    expect(out.adds[2].memo).toBe('店名Ｃ')
+    expect(out.adds[2].importKey).toBe('paste|jcb|2026-12-20|店名c|780#1')
+  })
+
+  it('支払予定月はない。貼り付け前の指定があれば全体の初期値、なければ（未指定のまま）締め日・引落日から計算する', () => {
+    const none = planFor(jcb, FIVE)
+    expect(none.adds.every((t) => t.paymentMonth === undefined)).toBe(true)
+    const init = planFor(jcb, FIVE, [], '2027-02')
+    expect(init.adds.every((t) => t.paymentMonth === '2027-02')).toBe(true)
+    // 明細ごとの変更（既存機能）
+    const one = planFor(jcb, FIVE, [], '2027-02', (d) => {
+      d[0].paymentMonth = '2027-03'
+    })
+    expect(one.adds[0].paymentMonth).toBe('2027-03')
+    expect(one.adds[1].paymentMonth).toBe('2027-02')
+  })
+
+  it('カンマ付き・全角数字・マイナス金額を読み取る', () => {
+    const p = parseStatement(`${HEADER}2026/12/20\n店A\n1回払い\n1,234円\n2026/12/19\n店B\n1回払い\n１，２００円\n2026/12/18\n返金店\n1回払い\n-1,200円`)
+    expect(p.rows.map((r) => r.amount)).toEqual([1234, 1200, -1200])
+    expect(p.unparsed).toEqual([])
+  })
+
+  it('日付の後ろの（キャンセル日）などの括弧書きを読み取り、メモと返金表示に反映する', () => {
+    const p = parseStatement('2026/12/18（キャンセル日）\nショップＺ\n1回払い\n-13,931円\n2026/12/17(返品日)\n店Y\n1回払い\n-500円')
+    expect(p.unparsed).toEqual([])
+    expect(p.rows.map((r) => [r.store, r.baseStore, r.amount])).toEqual([
+      ['ショップＺ（キャンセル）', 'ショップＺ', -13931],
+      ['店Y（返品）', '店Y', -500],
+    ])
+    expect(looksLikeRefund(p.rows[0].store, p.rows[0].amount)).toBe(true)
+    // 括弧書きを除いた店名で重複判定する（括弧なしで取り込み済みの同じ明細は増えない）
+    const legacy = planFor(jcb, '2026/12/18\nショップＺ\n1回払い\n-13,931円').adds
+    const again = planFor(jcb, '2026/12/18（キャンセル日）\nショップＺ\n1回払い\n-13,931円', legacy)
+    expect(again.adds).toHaveLength(0)
+  })
+
+  it('支払区分が1回払い以外は表示対象で、勝手に月額へ変換せず、初期状態では取り込まない', () => {
+    const p = parseStatement(`${HEADER}2026/12/20\n分割の店\n3回払い\n30,000円\n2026/12/19\nリボの店\nリボ払い\n10,000円\n2026/12/18\n通常の店\n1回払い\n500円`)
+    const d = buildDrafts(p.rows, [])
+    expect(d.map((x) => [x.payType, x.caution, x.include])).toEqual([
+      ['3回払い', true, false],
+      ['リボ払い', true, false],
+      ['1回払い', false, undefined],
+    ])
+    expect(d[0].amountText).toBe('30000')
+    const out = planPaste(d, jcb, [], p.newestFirst)
+    expect(out.adds.map((t) => t.memo)).toEqual(['通常の店'])
+    const r = resolveDrafts(d, 'jcb', [], p.newestFirst, jcb)
+    expect(bulkInclude(d, r, true).map((x) => x.include)).toEqual([false, false, true])
+  })
+
+  it('解析できない行は、件数と内容が残る', () => {
+    const p = parseStatement(`${HEADER}2026/12/20\n店A\n1回払い\n100円\n謎の行\n2026/13/40\n店B\n1回払い\n200円\n2026/12/18\n金額なしの店\n1回払い`)
+    expect(p.rows).toHaveLength(1)
+    expect(p.unparsed.map((u) => u.text)).toEqual(['謎の行', '2026/13/40', '店B', '1回払い', '200円', '2026/12/18', '金額なしの店', '1回払い'])
+  })
+
+  it('再貼り付けしても二重登録されない。同じ日・同じ店・同じ金額の2件は出現順で区別される', () => {
+    const first = planFor(jcb, FIVE)
+    expect(first.adds).toHaveLength(5)
+    const again = planFor(jcb, FIVE, first.adds)
+    expect(again.adds).toHaveLength(0)
+    expect(again.counts.duplicate).toBe(5)
+    const dup = '2026/12/15\n店A\n1回払い\n500円\n2026/12/15\n店A\n1回払い\n500円'
+    const a = planFor(jcb, dup)
+    expect(a.adds.map((t) => t.importKey).sort()).toEqual(['paste|jcb|2026-12-15|店a|500#1', 'paste|jcb|2026-12-15|店a|500#2'])
+    expect(planFor(jcb, dup, a.adds).adds).toHaveLength(0)
+  })
+
+  it('既存のExcel取り込み分・手入力分と一致するものは「登録済みの可能性」として取り込まない', () => {
+    const manual = tx({ id: 'm1', methodId: 'jcb', date: '2026-12-21', amount: 500, memo: '', category: UNCATEGORIZED })
+    const out = planFor(jcb, FIVE, [manual])
+    expect(out.counts.maybe).toBe(1)
+    expect(out.adds).toHaveLength(4)
+  })
+
+  it('JALカードを選んで同じ形式を貼り付けても読み取れ、キーは支払い方法ごとに分かれる', () => {
+    const forJal = planFor(jal, FIVE)
+    expect(forJal.adds).toHaveLength(5)
+    expect(forJal.adds[0].methodId).toBe('jal')
+    expect(forJal.adds[0].importKey).toBe('paste|jal|2026-12-21|店名a|500#1')
+    expect(forJal.counts.total).toBe(1910)
+    expect(planFor(jal, FIVE, forJal.adds).counts.duplicate).toBe(5)
+  })
+
+  it('JCBカードWで取り込み済みでも、JALカードでは同じ日・同じ店・同じ金額が別明細になる（逆も同じ）', () => {
+    const viaJcb = planFor(jcb, FIVE).adds
+    const viaJal = planFor(jal, FIVE, viaJcb)
+    expect(viaJal.counts.duplicate).toBe(0)
+    expect(viaJal.counts.maybe).toBe(0)
+    expect(viaJal.adds).toHaveLength(5)
+    const both = [...viaJcb, ...viaJal.adds]
+    expect(new Set(both.map((t) => t.importKey)).size).toBe(10)
+    expect(new Set(both.map((t) => t.id)).size).toBe(10)
+    expect(planFor(jcb, FIVE, both).counts.duplicate).toBe(5)
+    expect(planFor(jal, FIVE, both).counts.duplicate).toBe(5)
+  })
+
+  it('JALカードの支払月は、貼り付け前の指定がなければ選んだカードの締め日・引落日から計算する', () => {
+    // 15日締め・翌月10日払い: 12/21利用は翌々月（2027年2月）、12/05利用は2027年1月
+    expect(defaultPaymentMonth('2026-12-21', jal)).toBe('2027-02')
+    expect(defaultPaymentMonth('2026-12-05', jal)).toBe('2027-01')
+    expect(planFor(jal, FIVE).adds.every((t) => t.paymentMonth === undefined)).toBe(true)
+    expect(planFor(jal, FIVE, [], '2027-01').adds.every((t) => t.paymentMonth === '2027-01')).toBe(true)
+  })
+
+  it('PayPay形式・三井住友カード形式の解析は変わらない', () => {
+    expect(parseStatement(SAMPLE).rows.map((r) => r.amount)).toEqual([200, 1400])
+    expect(parseStatement('26/12/20\t店\tご本人\t1回払い\t\t27/01\t480\t').rows[0]).toMatchObject({ amount: 480, paymentMonth: '2027-01' })
+  })
+})
+
+describe('イオンカード形式（店名・利用日・金額・支払回数・利用者の5行1組）', () => {
+  // 店名は架空。3件・合計3,936円
+  const THREE = `店名A
+2026年12月19日
+1,062円
+1回
+本人
+店名B
+2026年12月16日
+74円
+1回
+本人
+店名Ｃ
+2026年12月14日
+2,800円
+1回
+本人
+`
+  const aeon = { id: 'aeon', name: 'イオンカード', kind: 'credit', closingDay: 10, paymentDay: 2, monthOffset: 2 } as PaymentMethod
+  const planFor = (text: string, existing: (Transaction & { id: string })[] = [], month?: string, tweak?: (d: PasteDraft[]) => void, m: PaymentMethod = aeon) => {
+    const p = parseStatement(text)
+    const d = buildDrafts(p.rows, existing, [], month)
+    tweak?.(d)
+    return planPaste(d, m, existing, p.newestFirst)
+  }
+
+  it('PayPay形式と誤判定せず、4形式を自動判定する', () => {
+    expect(detectFormat(THREE)).toBe('aeon')
+    expect(parseStatement(THREE).format).toBe('aeon')
+    expect(detectFormat(SAMPLE)).toBe('paypay')
+    expect(detectFormat('A\n2026年12月19日\n1,062円\nB\n2026年12月16日\n74円')).toBe('paypay')
+    expect(detectFormat('2026/12/21\n店\n1回払い\n500円')).toBe('jcb')
+    expect(detectFormat('26/12/20\t店\tご本人\t1回払い\t\t27/01\t480\t')).toBe('smbc')
+  })
+
+  it('3件・合計3,936円として読め、「1回」「本人」が解析できない行にならない', () => {
+    const p = parseStatement(THREE)
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(3)
+    expect(p.rows.reduce((s, r) => s + r.amount, 0)).toBe(3936)
+    expect(p.rows[0]).toMatchObject({ store: '店名A', date: '2026-12-19', amount: 1062, payType: '1回', card: '本人' })
+    expect(p.newestFirst).toBe(true)
+    // 本人・1回は、確認画面の注意（本人以外・分割）の対象にならない
+    const d = buildDrafts(p.rows, [])
+    expect(d.every((x) => !x.caution && !isOtherCard(x.card))).toBe(true)
+  })
+
+  it('店名は明細どおりメモに残り、比較・推定・重複判定では正規化する', () => {
+    const p = parseStatement(THREE)
+    const d = buildDrafts(p.rows, [tx({ id: 'h', memo: '店名C', category: '日用品' })])
+    expect(d[2]).toMatchObject({ category: '日用品', categoryGuessed: true })
+    const out = planPaste(d, aeon, [], p.newestFirst)
+    expect(out.adds[2].memo).toBe('店名Ｃ')
+    expect(out.adds[2].importKey).toBe('paste|aeon|2026-12-14|店名c|2800#1')
+  })
+
+  it('キャンセル日などの括弧書き・マイナス金額に対応する', () => {
+    const p = parseStatement('ショップＺ\n2026年12月18日（キャンセル日）\n-13,931円\n1回\n本人\n店Y\n2026年12月17日\n500円\n1回\n本人')
+    expect(p.unparsed).toEqual([])
+    expect(p.rows.map((r) => [r.store, r.amount])).toEqual([['ショップＺ（キャンセル）', -13931], ['店Y', 500]])
+    expect(looksLikeRefund(p.rows[0].store, p.rows[0].amount)).toBe(true)
+  })
+
+  it('支払月は、貼り付け前の指定を初期値に、未指定なら選んだ支払い方法の締め日・引落日から計算する。明細ごとに変えられる', () => {
+    expect(planFor(THREE).adds.every((t) => t.paymentMonth === undefined)).toBe(true)
+    const init = planFor(THREE, [], '2027-02', (d) => {
+      d[0].paymentMonth = '2027-03'
+    })
+    expect(init.adds.map((t) => t.paymentMonth)).toEqual(['2027-03', '2027-02', '2027-02'])
+  })
+
+  it('利用者が本人以外の明細も落とさず、バッジ表示の対象になる', () => {
+    const p = parseStatement('店A\n2026年12月19日\n100円\n1回\n家族\n店B\n2026年12月18日\n200円\n1回\n本人')
+    expect(p.rows).toHaveLength(2)
+    const d = buildDrafts(p.rows, [])
+    expect(d.map((x) => [x.card, isOtherCard(x.card)])).toEqual([['家族', true], ['本人', false]])
+    expect(planPaste(d, aeon, [], true).adds).toHaveLength(2)
+  })
+
+  it('支払回数が1回以外の明細は、注意の対象で初期状態では取り込まず、「新規をすべて取り込む」の対象にもしない', () => {
+    const p = parseStatement('分割の店\n2026年12月19日\n30,000円\n3回\n本人\nリボの店\n2026年12月18日\n10,000円\nリボ払い\n本人\n通常の店\n2026年12月17日\n500円\n1回\n本人')
+    expect(p.unparsed).toEqual([])
+    const d = buildDrafts(p.rows, [])
+    expect(d.map((x) => [x.payType, x.caution, x.include])).toEqual([['3回', true, false], ['リボ払い', true, false], ['1回', false, undefined]])
+    expect(d[0].amountText).toBe('30000')
+    expect(planPaste(d, aeon, [], p.newestFirst).adds.map((t) => t.memo)).toEqual(['通常の店'])
+    const r = resolveDrafts(d, 'aeon', [], p.newestFirst, aeon)
+    expect(bulkInclude(d, r, true).map((x) => x.include)).toEqual([false, false, true])
+  })
+
+  it('解析できない行は、件数と内容が残る', () => {
+    const p = parseStatement(`${THREE}謎の行\n2026年13月40日\n99円\n1回\n本人\n`)
+    expect(p.rows).toHaveLength(3)
+    expect(p.unparsed.map((u) => u.text)).toEqual(['謎の行', '2026年13月40日', '99円', '1回', '本人'])
+  })
+
+  it('再貼り付けしても二重登録されない。同じ日・同じ店・同じ金額の複数件は出現順で区別される', () => {
+    const first = planFor(THREE)
+    expect(first.adds).toHaveLength(3)
+    const again = planFor(THREE, first.adds)
+    expect(again.adds).toHaveLength(0)
+    expect(again.counts.duplicate).toBe(3)
+    const two = '店A\n2026年12月15日\n500円\n1回\n本人\n店A\n2026年12月15日\n500円\n1回\n本人'
+    const a = planFor(two)
+    expect(a.adds.map((t) => t.importKey).sort()).toEqual(['paste|aeon|2026-12-15|店a|500#1', 'paste|aeon|2026-12-15|店a|500#2'])
+    expect(planFor(two, a.adds).adds).toHaveLength(0)
+  })
+
+  it('既存の手入力分と一致するものは「登録済みの可能性」として取り込まない', () => {
+    const manual = tx({ id: 'm1', methodId: 'aeon', date: '2026-12-19', amount: 1062, memo: '', category: UNCATEGORIZED })
+    const out = planFor(THREE, [manual])
+    expect(out.counts.maybe).toBe(1)
+    expect(out.adds).toHaveLength(2)
+  })
+
+  it('PayPay形式の既存の解析は変わらない', () => {
+    const p = parseStatement(SAMPLE)
+    expect(p.format).toBe('paypay')
+    expect(p.unparsed).toEqual([])
+    expect(p.rows.map((r) => r.amount)).toEqual([200, 1400])
+  })
+})
+
+describe('エポスカード形式（タブ区切り）', () => {
+  const HEADER = 'ご利用年月日\tご利用場所\tご利用内容\tご利用金額\t備考\tリボ変更\n'
+  // 実際の貼り付けに近い形: 利用場所は末尾に全角空白、ご利用内容は「－」、金額の前に空の列がある
+  const row = (d: string, store: string, amount: string, o: { remark?: string; rivo?: string; content?: string } = {}) =>
+    `${d}\t${store}　\t\t\t\t${o.content ?? '－'}\t${amount}\t${o.remark ?? ''}\t${o.rivo ?? ''}`
+  // 店名は架空。17件・合計25,158円（取消の備考は改行され、次の行が日付だけになる）
+  const SEVENTEEN = [
+    row('2026/12/21', '店名A', '290円'),
+    row('2026/12/20', '店名B', '2,830円'),
+    row('2026/12/5', '店名C', '20,000円'),
+    `${row('2026/12/5', '店名C', '-20,000円', { remark: 'お取消日' })}\n2026/12/7`,
+    row('2026/12/19', '店D', '1,500円'),
+    row('2026/12/18', '店E', '3,300円'),
+    row('2026/12/17', '店F', '980円'),
+    row('2026/12/15', '店Ｇ', '2,400円'),
+    row('2026/12/14', '店H', '1,760円'),
+    row('2026/12/12', '店I', '4,200円'),
+    row('2026/12/10', '店J', '650円'),
+    row('2026/12/9', '店K', '1,320円'),
+    row('2026/12/8', '店L', '2,000円'),
+    row('2026/12/6', '店M', '1,100円'),
+    row('2026/12/3', '店N', '1,500円'),
+    row('2026/12/2', '店O', '880円'),
+    row('2026/12/1', '店P', '448円'),
+  ].join('\n')
+  const epos = { id: 'epos', name: 'エポスカード', kind: 'credit', closingDay: 27, paymentDay: 27, monthOffset: 1 } as PaymentMethod
+  const planFor = (text: string, existing: (Transaction & { id: string })[] = [], month?: string, tweak?: (d: PasteDraft[]) => void) => {
+    const p = parseStatement(text)
+    const d = buildDrafts(p.rows, existing, [], month)
+    tweak?.(d)
+    return planPaste(d, epos, existing, p.newestFirst)
+  }
+
+  it('見出しあり・見出しなしのどちらでもエポスカード形式と判定し、JCB／JALと誤判定しない', () => {
+    expect(detectFormat(`${HEADER}${SEVENTEEN}`)).toBe('epos')
+    expect(detectFormat(SEVENTEEN)).toBe('epos')
+    // 取消の備考の次の行（日付だけ）があっても、JCB／JAL にならない
+    expect(detectFormat('2026/12/7')).toBe('jcb')
+    expect(detectFormat(`${row('2026/12/5', '店名C', '-20,000円', { remark: 'お取消日' })}\n2026/12/7`)).toBe('epos')
+    expect(detectFormat('2026/12/21\n店\n1回払い\n500円')).toBe('jcb')
+  })
+
+  it('17件・合計25,158円として読める（見出し・空行・末尾の空欄は無視）', () => {
+    const p = parseStatement(`${HEADER}\n${SEVENTEEN}\n\n`)
+    expect(p.format).toBe('epos')
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(17)
+    expect(p.rows.reduce((s, r) => s + r.amount, 0)).toBe(25158)
+    expect(p.newestFirst).toBe(true)
+  })
+
+  it('見出しなしでも読める。月日が1桁・末尾の全角空白の除去・店名は明細どおり', () => {
+    const p = parseStatement(SEVENTEEN)
+    expect(p.rows).toHaveLength(17)
+    expect(p.rows[2]).toMatchObject({ date: '2026-12-05', store: '店名C', baseStore: '店名C', amount: 20000 })
+    expect(p.rows[7].store).toBe('店Ｇ')
+    expect(p.rows[0].detail).toBeUndefined()
+  })
+
+  it('取消明細: 備考の次の行の日付を取消日として結び付け、利用日は上書きせず、マイナス金額・メモ「店名（取消）」で取り込む', () => {
+    const p = parseStatement(`${row('2026/12/5', '店名C', '20,000円')}\n${row('2026/12/5', '店名C', '-20,000円', { remark: 'お取消日' })}\n2026/12/7\n${row('2026/12/4', '店Z', '100円')}`)
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(3)
+    expect(p.rows[1]).toMatchObject({ date: '2026-12-05', cancelDate: '2026-12-07', amount: -20000, store: '店名C（取消）', note: '取消' })
+    expect(p.rows[0].cancelDate).toBeUndefined()
+    expect(looksLikeRefund(p.rows[1].store, p.rows[1].amount)).toBe(true)
+    // 元の購入（プラス）と取消（マイナス）は別明細
+    const d = buildDrafts(p.rows, [])
+    const out = planPaste(d, epos, [], p.newestFirst)
+    expect(out.adds.map((t) => [t.memo, t.amount])).toEqual([['店名C', 20000], ['店名C（取消）', -20000], ['店Z', 100]])
+    expect(new Set(out.adds.map((t) => t.importKey)).size).toBe(3)
+  })
+
+  it('取消日が同じ行の後ろの列にある場合も結び付く', () => {
+    const p = parseStatement(`${row('2026/12/5', '店名C', '-500円', { remark: 'お取消日\t2026/12/7' })}`)
+    expect(p.rows[0].cancelDate).toBe('2026-12-07')
+    expect(p.unparsed).toEqual([])
+  })
+
+  it('金額のカンマ・全角数字・マイナス', () => {
+    const p = parseStatement([row('2026/12/3', 'A', '１，２３４円'), row('2026/12/2', 'B', '-500円'), row('2026/12/1', 'C', '▲300円')].join('\n'))
+    expect(p.rows.map((r) => r.amount)).toEqual([1234, -500, -300])
+  })
+
+  it('ご利用内容が「－」以外のときは内容を残す。リボ変更に値がある明細は注意の対象で、初期状態では取り込まない', () => {
+    const p = parseStatement([row('2026/12/3', '店A', '1,000円', { content: 'ネット通販' }), row('2026/12/2', '店B', '30,000円', { rivo: '変更' }), row('2026/12/1', '店C', '500円')].join('\n'))
+    expect(p.rows[0].detail).toBe('ネット通販')
+    expect(p.rows[1].payType).toBe('リボ変更（変更）')
+    const d = buildDrafts(p.rows, [])
+    expect(d.map((x) => [x.caution, x.include])).toEqual([[false, undefined], [true, false], [false, undefined]])
+    const out = planPaste(d, epos, [], p.newestFirst)
+    expect(out.adds.map((t) => t.memo)).toEqual(['店A', '店C'])
+    const r = resolveDrafts(d, 'epos', [], p.newestFirst, epos)
+    expect(bulkInclude(d, r, true).map((x) => x.include)).toEqual([true, false, true])
+  })
+
+  it('支払月は貼り付け前の指定を初期値にし、未指定なら選んだ支払い方法から計算。明細ごとに変えられる', () => {
+    expect(planFor(SEVENTEEN).adds.every((t) => t.paymentMonth === undefined)).toBe(true)
+    const out = planFor(SEVENTEEN, [], '2027-02', (d) => {
+      d[0].paymentMonth = '2027-03'
+    })
+    expect(out.adds[0].paymentMonth).toBe('2027-03')
+    expect(out.adds[1].paymentMonth).toBe('2027-02')
+  })
+
+  it('解析できない行は、件数と内容が残る', () => {
+    const p = parseStatement(`${row('2026/12/3', '店A', '100円')}\n謎の行\n2026/13/40\t店B\t\t－\t200円\n${row('2026/12/2', '金額なし', '')}`)
+    expect(p.rows).toHaveLength(1)
+    expect(p.unparsed).toHaveLength(3)
+    expect(p.unparsed[0].text).toBe('謎の行')
+    expect(p.unparsed[1].text).toContain('2026/13/40')
+    expect(p.unparsed[2].text).toContain('金額なし')
+  })
+
+  it('再貼り付けしても二重登録されない。同じ日・同じ店・同じ金額の複数件は出現順で区別される', () => {
+    const first = planFor(SEVENTEEN)
+    expect(first.adds).toHaveLength(17)
+    const again = planFor(SEVENTEEN, first.adds)
+    expect(again.adds).toHaveLength(0)
+    expect(again.counts.duplicate).toBe(17)
+    const two = `${row('2026/12/15', '店A', '500円')}\n${row('2026/12/15', '店A', '500円')}`
+    const a = planFor(two)
+    expect(a.adds.map((t) => t.importKey).sort()).toEqual(['paste|epos|2026-12-15|店a|500#1', 'paste|epos|2026-12-15|店a|500#2'])
+    expect(planFor(two, a.adds).adds).toHaveLength(0)
+  })
+
+  it('既存の手入力分と一致するものは「登録済みの可能性」として取り込まない', () => {
+    const manual = tx({ id: 'm1', methodId: 'epos', date: '2026-12-21', amount: 290, memo: '', category: UNCATEGORIZED })
+    const out = planFor(SEVENTEEN, [manual])
+    expect(out.counts.maybe).toBe(1)
+    expect(out.adds).toHaveLength(16)
+  })
+})
+
+describe('ルミネカード形式（見出し・日付・金額が途中で改行されるタブ区切り）', () => {
+  const HEADER = [
+    'ご利用',
+    '年月日\tカード番号\tご利用箇所\tご利用額',
+    '（割引後額）\t海外利用\t支払方法（回数）\t支払方法',
+    '変更',
+    '現地',
+    '通貨額\t通貨',
+    '略称\t換算',
+    'レート',
+  ].join('\n')
+  const CARD = '****-****-****-0000'
+  // 3件・合計13,000円（店名・カード番号は架空）
+  const rec = (year: string, md: string, store: string, normal: string, disc: string, o: { mid?: string; pay?: string } = {}) =>
+    `${year}\n${md}\t${CARD}\t${store}\t${normal}\n(${disc})\t${o.mid ?? ' \t\t '}\t${o.pay ?? 'ショッピング１回払い'}\t変更`
+  const THREE = `${HEADER}\n${rec('2026', '12/13', '店名A', '3,000', '3,000')}\n${rec('2026', '12/19', '店名B', '5,000', '5,000')}\n${rec('2026', '12/21', '店名Ｃ', '5,000', '5,000')}\n`
+  const lumine = { id: 'lumine', name: 'ルミネカード', kind: 'credit', closingDay: 31, paymentDay: 10, monthOffset: 1 } as PaymentMethod
+  const planFor = (text: string, existing: (Transaction & { id: string })[] = [], month?: string) => {
+    const p = parseStatement(text)
+    return planPaste(buildDrafts(p.rows, existing, [], month), lumine, existing, p.newestFirst)
+  }
+
+  it('見出し・年だけの行からルミネカード形式と判定する（他の形式と誤判定しない）', () => {
+    expect(detectFormat(THREE)).toBe('lumine')
+    expect(detectFormat(THREE.split('\n').slice(8).join('\n'))).toBe('lumine') // 見出しなし
+    expect(detectFormat('2026/12/21\n店\n1回払い\n500円')).toBe('jcb')
+  })
+
+  it('3件・合計13,000円として読め、見出しの途中改行や「変更」が解析できない行にならない', () => {
+    const p = parseStatement(THREE)
+    expect(p.format).toBe('lumine')
+    expect(p.unparsed).toEqual([])
+    expect(p.rows).toHaveLength(3)
+    expect(p.rows.reduce((s, r) => s + r.amount, 0)).toBe(13000)
+    expect(p.rows.map((r) => r.date)).toEqual(['2026-12-13', '2026-12-19', '2026-12-21'])
+    expect(p.newestFirst).toBe(false)
+    expect(p.rows[2].store).toBe('店名Ｃ')
+  })
+
+  it('日付は年だけの行と次の行の mm/dd の組み合わせ（月日が1桁でも読める）', () => {
+    const p = parseStatement(`${rec('2026', '1/5', '店A', '100', '100')}\n${rec('2027', '2/3', '店B', '200', '200')}`)
+    expect(p.rows.map((r) => r.date)).toEqual(['2026-01-05', '2027-02-03'])
+  })
+
+  it('取り込む金額は括弧内の割引後額。割引前と違うときは両方が分かる。割引後額がなければ通常額', () => {
+    const p = parseStatement(`${rec('2026', '12/10', '割引店', '3,000', '2,700')}\n2026\n12/11\t${CARD}\t割引なし店\t1,000\n \t \t \t \tショッピング１回払い\t変更`)
+    expect(p.rows[0]).toMatchObject({ amount: 2700, beforeDiscount: 3000 })
+    expect(p.rows[1].amount).toBe(1000)
+    expect(p.rows[1].beforeDiscount).toBeUndefined()
+    const same = parseStatement(rec('2026', '12/10', '店', '3,000', '3,000'))
+    expect(same.rows[0].beforeDiscount).toBeUndefined()
+  })
+
+  it('カンマ・全角数字・マイナス（取消・返金）に対応し、返金表示の対象になる', () => {
+    const p = parseStatement(`${rec('2026', '12/10', 'A', '１，２００', '１，２００')}\n${rec('2026', '12/11', '返金店', '-1,500', '-1,500')}`)
+    expect(p.rows.map((r) => r.amount)).toEqual([1200, -1500])
+    expect(looksLikeRefund(p.rows[1].store, p.rows[1].amount)).toBe(true)
+  })
+
+  it('海外利用の列に値があっても、ご利用額・割引後額を取り違えず、海外利用として表示する', () => {
+    const p = parseStatement(rec('2026', '12/10', 'OVERSEAS', '5,100', '5,100', { mid: '海外\t35.00 USD\t142.86' }))
+    expect(p.unparsed).toEqual([])
+    expect(p.rows[0].amount).toBe(5100)
+    expect(p.rows[0].overseas).toContain('海外')
+    expect(p.rows[0].overseas).toContain('USD')
+  })
+
+  it('ショッピング1回払い以外は注意の対象で、初期状態では取り込まず、「新規をすべて取り込む」の対象にもしない', () => {
+    const p = parseStatement(`${rec('2026', '12/10', '分割店', '30,000', '30,000', { pay: 'ショッピング分割払い' })}\n${rec('2026', '12/11', 'リボ店', '10,000', '10,000', { pay: 'ショッピングリボ払い' })}\n${rec('2026', '12/12', 'キャッシング', '50,000', '50,000', { pay: 'キャッシング' })}\n${rec('2026', '12/13', '通常', '500', '500')}`)
+    const d = buildDrafts(p.rows, [])
+    expect(d.map((x) => [x.caution, x.include])).toEqual([[true, false], [true, false], [true, false], [false, undefined]])
+    expect(planPaste(d, lumine, [], p.newestFirst).adds.map((t) => t.memo)).toEqual(['通常'])
+    const r = resolveDrafts(d, 'lumine', [], p.newestFirst, lumine)
+    expect(bulkInclude(d, r, true).map((x) => x.include)).toEqual([false, false, false, true])
+  })
+
+  it('カード番号は、保存・表示・取り込みキーのどこにも含まれない。解析できない行も、カード番号を伏せて表示する', () => {
+    const p = parseStatement(`${THREE}\n2026\n13/40\t${CARD}\t壊れた行\t100\n謎の行 ${CARD}`)
+    expect(JSON.stringify(p.rows)).not.toMatch(/\*\*\*\*|0000/)
+    expect(p.unparsed.length).toBeGreaterThan(0)
+    expect(JSON.stringify(p.unparsed)).not.toMatch(/\*\*\*\*|-0000/)
+    const out = planPaste(buildDrafts(p.rows, []), lumine, [], p.newestFirst)
+    expect(JSON.stringify(out.adds)).not.toMatch(/\*\*\*\*|0000/)
+    expect(out.adds.every((t) => !t.importKey!.includes('0000'))).toBe(true)
+  })
+
+  it('解析できない行は、件数と内容が残る', () => {
+    const p = parseStatement(`${THREE}\n謎の行\n`)
+    expect(p.rows).toHaveLength(3)
+    expect(p.unparsed.map((u) => u.text)).toEqual(['謎の行'])
+  })
+
+  it('支払月は貼り付け前の指定を初期値にし、未指定なら選んだ支払い方法から計算。再貼り付けしても重複しない', () => {
+    expect(planFor(THREE).adds.every((t) => t.paymentMonth === undefined)).toBe(true)
+    expect(planFor(THREE, [], '2027-01').adds.every((t) => t.paymentMonth === '2027-01')).toBe(true)
+    const first = planFor(THREE)
+    expect(first.adds).toHaveLength(3)
+    expect(first.adds[0].importKey).toBe('paste|lumine|2026-12-13|店名a|3000#1')
+    const again = planFor(THREE, first.adds)
+    expect(again.adds).toHaveLength(0)
+    expect(again.counts.duplicate).toBe(3)
+  })
+
+  it('同じ日・同じ店・同じ金額の複数件は出現順で区別され、既存の手入力分と一致すれば「登録済みの可能性」になる', () => {
+    const two = `${rec('2026', '12/15', '店A', '500', '500')}\n${rec('2026', '12/15', '店A', '500', '500')}`
+    const a = planFor(two)
+    expect(a.adds.map((t) => t.importKey).sort()).toEqual(['paste|lumine|2026-12-15|店a|500#1', 'paste|lumine|2026-12-15|店a|500#2'])
+    const manual = tx({ id: 'm1', methodId: 'lumine', date: '2026-12-13', amount: 3000, memo: '', category: UNCATEGORIZED })
+    expect(planFor(THREE, [manual]).counts.maybe).toBe(1)
+  })
+
+  it('既存の形式（PayPay・三井住友・JCB／JAL・イオン）の判定は変わらない', () => {
+    expect(detectFormat(SAMPLE)).toBe('paypay')
+    expect(detectFormat('26/12/20\t店\tご本人\t1回払い\t\t27/01\t480\t')).toBe('smbc')
+    expect(detectFormat('店名A\n2026年12月19日\n1,062円\n1回\n本人')).toBe('aeon')
   })
 })

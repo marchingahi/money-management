@@ -10,6 +10,8 @@ import {
   canFillMemo,
   canFillPaymentMonth,
   draftAmount,
+  isInstallment,
+  isOtherCard,
   effectiveCategory,
   looksLikeRefund,
   parseStatement,
@@ -17,6 +19,7 @@ import {
   planPaste,
   type DraftStatus,
   type PasteDraft,
+  type PasteFormat,
   type PasteParse,
 } from '../lib/pasteImport'
 import { CATEGORIES, type PaymentMethod } from '../lib/types'
@@ -32,6 +35,24 @@ const STATUS_LABEL: Record<DraftStatus, string> = {
   duplicate: '取り込み済み',
   maybe: '登録済みの可能性',
   invalid: '入力を確認',
+}
+
+/** 形式ごとに、取り込み先の支払い方法として想定するカードの名前（確認用。自動では変更しない） */
+const EXPECTED_CARD: Partial<Record<PasteFormat, { label: string; test: RegExp }>> = {
+  smbc: { label: '三井住友カード（Olive）', test: /olive|オリーブ|三井住友|smbc|visa|ビザ/i },
+  // JCBカードW と JALカードは同じ形式。どちらを選んでいても注意は出さない（PayPay・Olive など別のカードのときだけ出す）
+  aeon: { label: 'イオンカード', test: /aeon|イオン/i },
+  epos: { label: 'エポスカード', test: /epos|エポス/i },
+  lumine: { label: 'ルミネカード', test: /lumine|ルミネ/i },
+  jcb: { label: 'JCBカードW／JALカード', test: /jcb|jal|ジャル/i },
+}
+const FORMAT_LABEL: Record<PasteFormat, string> = {
+  paypay: 'PayPayカード形式（店名・利用日・金額の3行1組）',
+  smbc: '三井住友カード形式',
+  jcb: 'JCB／JALカード形式（利用日・店名・支払区分・金額の4行1組）',
+  aeon: 'イオンカード形式（店名・利用日・金額・支払回数・利用者の5行1組）',
+  epos: 'エポスカード形式',
+  lumine: 'ルミネカード形式',
 }
 
 const monthLabel = (ym: string) => `${ym.slice(0, 4)}年${Number(ym.slice(5))}月`
@@ -145,7 +166,7 @@ export function PasteImport({ data }: Props) {
   const categoryFillable = drafts.filter((d, i) => resolutions[i]?.status === 'maybe' && resolutions[i].match && canFillCategory(resolutions[i].match!, d)).length
   const paymentMonthFillable = drafts.filter((d, i) => resolutions[i]?.status === 'maybe' && resolutions[i].match && canFillPaymentMonth(resolutions[i].match!, d, method)).length
   // 貼り付け前の初期値から、明細ごとに変えたもの
-  const changedMonths = isCredit ? drafts.filter((d) => d.paymentMonth !== (paymentMonth || undefined)).length : 0
+  const changedMonths = isCredit ? drafts.filter((d) => d.paymentMonth !== d.initialPaymentMonth).length : 0
   const maybeCount = resolutions.filter((r) => r.status === 'maybe').length
 
   const actionCount = plan ? plan.adds.length + plan.updates.length : 0
@@ -188,7 +209,7 @@ export function PasteImport({ data }: Props) {
       {!parsed && (
         <>
           <p className="muted small">
-            カード会社の Web 会員メニューの利用明細をコピーして、下の欄に貼り付けてください。「店名・利用日（2026年12月22日）・金額（200円）」の3行1組で読み取り、貼り付けると自動で確認画面に進みます。貼り付けた文章そのものは保存しません。
+            カード会社の Web 会員メニューの利用明細をコピーして、下の欄に貼り付けてください。貼り付けると、形式を自動で判定して読み取り、確認画面に進みます（PayPayカード・三井住友カード・JCB／JALカード・イオンカード・エポスカード・ルミネカードの明細形式は自動で判定します）。貼り付けた文章そのものは保存しません。
           </p>
           {methods.length === 0 && <p className="error">支払い方法がありません。設定で追加してください。</p>}
           <label className="field">
@@ -232,11 +253,31 @@ export function PasteImport({ data }: Props) {
           <p className="import-summary">
             {parsed.rows.length}件を読み取りました（{method.name}）
           </p>
+          <p className="hint" role="status">
+            {FORMAT_LABEL[parsed.format]}の明細として読み取りました
+          </p>
+          <label className="field">
+            <span className="field-label">支払い方法（取り込み先）</span>
+            <select value={methodId} onChange={(e) => setMethodId(e.target.value)} disabled={saving}>
+              {methods.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {EXPECTED_CARD[parsed.format] && !EXPECTED_CARD[parsed.format]!.test.test(method.name.normalize('NFKC')) && (
+            <p className="error">
+              選んでいる支払い方法「{method.name}」は、{EXPECTED_CARD[parsed.format]!.label}ではなさそうです。取り込み先が合っているか確認してください（自動では変更しません）。
+            </p>
+          )}
           {isCredit && (
             <p className="muted small">
-              {paymentMonth
-                ? `支払月の初期値: ${monthLabel(paymentMonth)}払い（明細ごとに変更できます）`
-                : '支払月の初期値: 未指定（締め日・引落日から計算。明細ごとに指定できます）'}
+              {parsed.format === 'smbc'
+                ? '支払月: 明細の「支払予定月」を使います（貼り付け前の指定より優先）。明細ごとに変更できます'
+                : paymentMonth
+                  ? `支払月の初期値: ${monthLabel(paymentMonth)}払い（明細ごとに変更できます）`
+                  : '支払月の初期値: 未指定（締め日・引落日から計算。明細ごとに指定できます）'}
               {changedMonths > 0 && `。${changedMonths}件は個別に変更済みです`}
             </p>
           )}
@@ -366,8 +407,34 @@ export function PasteImport({ data }: Props) {
                         {STATUS_LABEL[r.status]}
                       </span>
                       {refund && <span className="badge neg-badge">返金・マイナス</span>}
+                      {isOtherCard(d.card) && <span className="badge est">{parsed.format === 'aeon' ? '利用者' : 'カード'}: {d.card}</span>}
+                      {isInstallment(d.payType) && <span className="badge est">{d.payType}</span>}
+                      {d.cancelDate && <span className="badge neg-badge">取消日: {formatMD(d.cancelDate).replace(/\(.\)$/, '')}</span>}
+                      {d.beforeDiscount != null && amount != null && (
+                        <span className="badge est">
+                          割引前 {yen(d.beforeDiscount)} → 割引後 {yen(amount)}
+                        </span>
+                      )}
+                      {d.overseas && <span className="badge est">海外利用: {d.overseas}</span>}
                     </span>
                   </div>
+
+                  {d.caution && (
+                    <p className="cf-warn paste-caution">
+                      「{d.payType}」です。分割・リボなどは、ご利用金額とその月の請求額が同じとは限りません。月額には変換せず、ご利用金額のまま入っています。内容を確認して、必要なら金額を直してから取り込んでください（初期状態では取り込みません）。
+                    </p>
+                  )}
+
+                  {d.detail && (
+                    <p className="muted small paste-detail">
+                      ご利用内容: {d.detail}
+                      {!d.store.includes(d.detail) && (
+                        <button className="link-btn" onClick={() => patch(d.id, { store: `${d.store}（${d.detail}）` })}>
+                          メモに追加
+                        </button>
+                      )}
+                    </p>
+                  )}
 
                   <label className="field">
                     <span className="field-label">店名（メモ）</span>

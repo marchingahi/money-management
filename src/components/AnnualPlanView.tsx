@@ -46,6 +46,12 @@ export function AnnualPlanView({ data }: { data: AppData }) {
 
   const setOpening = (field: 'actual' | 'excl', v: number) =>
     repo.update('settings', 'main', { annualPlan: { ...ap, openings: { ...ap.openings, [String(year)]: { ...plan.opening, [field]: v } } } })
+  /** 手入力をやめて、年初時点の口座残高から自動で求める */
+  const useAutoOpening = () => {
+    const next = { ...ap.openings }
+    delete next[String(year)]
+    return repo.update('settings', 'main', { annualPlan: { ...ap, openings: next } })
+  }
   const setOverride = (key: string, v: number | undefined) => {
     const next = { ...ap.cardOverrides }
     if (v == null) delete next[key]
@@ -106,6 +112,25 @@ export function AnnualPlanView({ data }: { data: AppData }) {
             <MoneyInput label="年の初めの繰越（一時支出除外）" value={plan.opening.excl} disabled={demo} onCommit={(v) => setOpening('excl', v)} />
           </label>
         </div>
+        {plan.openingSource === 'auto' && plan.autoOpening && (
+          <p className="muted small" data-testid="opening-auto">
+            年初（{formatMD(plan.autoOpening.date)}）の口座残高から自動で求めました:{' '}
+            {plan.autoOpening.accounts.map((a) => `${a.name} ${yen(a.amount)}（${formatMD(a.snapshotDate)}の残高から）`).join('、')}。数字を直すと、手入力になります。
+          </p>
+        )}
+        {plan.openingSource === 'none' && (
+          <p className="muted small" data-testid="opening-none">
+            年初時点の口座残高が分からないので、手入力してください（いまの口座残高は、年初の繰越には使いません）。
+          </p>
+        )}
+        {plan.openingSource === 'manual' && plan.autoOpening && !demo && (
+          <p className="muted small">
+            年初（{formatMD(plan.autoOpening.date)}）の口座残高から求めると {yen(plan.autoOpening.amount)} です。
+            <button type="button" className="link-btn" onClick={useAutoOpening}>
+              口座残高から自動で求める
+            </button>
+          </p>
+        )}
         {demo && <p className="muted small">デモ表示中は、繰越や予測の設定を変えられません（実際のデータは変更されません）。</p>}
       </section>
 

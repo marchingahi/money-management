@@ -52,6 +52,7 @@ export const seedDataSet = (): DataSet => ({
   members: SEED_MEMBERS,
   incomes: [],
   accounts: [],
+  balanceSnapshots: [],
   transfers: [],
   extraIncomes: [],
   adjustments: [],

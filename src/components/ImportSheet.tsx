@@ -1,6 +1,6 @@
 import { useMemo, useState, type ChangeEvent } from 'react'
 import { repo } from '../repo'
-import { budgetImpactFor, type BudgetImpact } from '../lib/budget'
+import { budgetImpactFor, type BudgetImpact } from '../lib/core'
 import { formatMD, todayYMD } from '../lib/dates'
 import { FIXED_CATEGORY, type Transaction } from '../lib/types'
 import { detectFixedCandidates } from '../lib/fixedDetect'
@@ -181,7 +181,7 @@ export function ImportSheet({ data, onClose }: Props) {
         {mode === 'excel' && (
           <>
         <p className="muted small">
-          「日付・支払月・支払方法・金額・固定・照合メモ」の列がある表を読み込みます。クレジットの引落月は、ファイルの「支払月」のとおりに取り込みます（支払月が空の行だけ、締め日・支払日から計算します）。同じファイルを何度取り込んでも、取り込み済みの行は重複しません。
+          「日付・支払月・支払方法・金額・固定・照合メモ」の列がある表を読み込みます。クレジットの○月払いは、ファイルの「支払月」列のとおりに取り込みます（「支払月」が空の行だけ、締め日・支払日から計算します）。同じファイルを何度取り込んでも、取り込み済みの行は重複しません。
         </p>
 
         <label className="btn file-btn">
@@ -262,7 +262,7 @@ export function ImportSheet({ data, onClose }: Props) {
               )}
               {plan.paymentMonthUpdates.length > 0 && (
                 <div>
-                  <dt>取り込み済みのうち支払月をファイルに合わせる</dt>
+                  <dt>取り込み済みのうち○月払いをファイルに合わせる</dt>
                   <dd>{plan.paymentMonthUpdates.length}件</dd>
                 </div>
               )}
@@ -314,7 +314,7 @@ export function ImportSheet({ data, onClose }: Props) {
             )}
 
             {done != null ? (
-              <p className="hint">{done}件を取り込みました。上の予算・残高への影響が確定しました。履歴画面で明細を確認できます。</p>
+              <p className="hint">{done}件を取り込みました。上の予算・残高への影響が確定しました。「明細」タブで明細を確認できます。</p>
             ) : (
               <div className="sheet-actions">
                 <button

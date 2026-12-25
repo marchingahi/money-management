@@ -49,6 +49,21 @@ export interface Account {
   unsettled?: string[]
 }
 
+/**
+ * 口座残高の履歴 1 件（確認日ごとの残高）。口座・確認日・金額を持つ。
+ * 同じ口座・同じ確認日は 1 件（ID は `snap-<口座ID>-<確認日>`）。口座の現在の残高（`Account.balance` など）は、
+ * 履歴のうち確認日がいちばん新しいものと同じ値を持つ（以前のバージョンとの互換のため、書き込むときに両方を更新する）。
+ */
+export interface BalanceSnapshot {
+  id?: string
+  accountId: string
+  /** 確認日（いつ時点の残高か） */
+  date: YMD
+  amount: number
+  /** 確認日当日の予定のうち、まだ残高に反映されていないもの（予定のキー） */
+  unsettled?: string[]
+}
+
 /** あるサイクルに実際に振り込まれた手取り額 */
 export interface Income {
   id?: string
@@ -111,7 +126,10 @@ export interface Adjustment {
  */
 export interface Prepayment {
   id?: string
-  /** 対象の請求（`outflowKey`: 支払い方法 × 引落日） */
+  /**
+   * 対象の請求。新しい形式は `bill:<支払い方法>@yyyy-MM`（名目の○月払い。口座指定の固定費は `#<口座>` つき）で、引落日が動いても外れない。
+   * 以前の形式（`out:<支払い方法>@<引落日>[#<口座>]`）も読める（引落日が一致する間は結び付く）
+   */
   billKey: string
   /** 表示用に、登録したときのカード名を持つ */
   methodName: string
@@ -266,7 +284,7 @@ export interface Settings {
   cycleStartBusinessDay?: boolean
   /** 賞与を、入金日のサイクルの予算（あと使える額）にも含める。未設定は含めない（口座残高と給料ごとの残りだけに反映） */
   bonusInBudget?: boolean
-  /** ホームの「給料ごとの残り」で最初に開く給料。未設定は今回の給料 */
+  /** 「支払い」タブの「給料ごとの残り」で最初に開く給料。未設定は今回の給料（設定の「予算の見方」にある詳細設定） */
   cashflowInitial?: 'current' | 'next'
   /** 先取り貯金額 */
   savings: number

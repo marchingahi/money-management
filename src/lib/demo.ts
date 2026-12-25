@@ -73,6 +73,16 @@ export function buildDemoData(today: YMD): AppData {
     { id: 'demo-a1', name: '給与口座', order: 1, balance: 468000, balanceDate: yesterday },
     { id: 'demo-a2', name: '生活費口座', order: 2, balance: 132000, balanceDate: yesterday },
   ]
+  // 口座残高の履歴（確認日ごと）。最新（昨日）は口座の現在の残高と同じ。過去 2 回ぶんの確認を、架空の値で並べる
+  const daysAgo = (n: number) => toYMD(addDays(fromYMD(today), -n))
+  const balanceSnapshots = [
+    { id: `snap-demo-a1-${daysAgo(15)}`, accountId: 'demo-a1', date: daysAgo(15), amount: 512000 },
+    { id: `snap-demo-a1-${daysAgo(8)}`, accountId: 'demo-a1', date: daysAgo(8), amount: 489000 },
+    { id: `snap-demo-a1-${yesterday}`, accountId: 'demo-a1', date: yesterday, amount: 468000 },
+    { id: `snap-demo-a2-${daysAgo(15)}`, accountId: 'demo-a2', date: daysAgo(15), amount: 151000 },
+    { id: `snap-demo-a2-${daysAgo(8)}`, accountId: 'demo-a2', date: daysAgo(8), amount: 140000 },
+    { id: `snap-demo-a2-${yesterday}`, accountId: 'demo-a2', date: yesterday, amount: 132000 },
+  ]
   const methods: PaymentMethod[] = [
     { id: 'demo-card1', name: 'メインカード', kind: 'credit', closingDay: 31, paymentDay: 26, monthOffset: 1, order: 1, accountId: 'demo-a1' },
     { id: 'demo-card2', name: 'サブカード', kind: 'credit', closingDay: 15, paymentDay: 10, monthOffset: 1, order: 2, accountId: 'demo-a2' },
@@ -143,6 +153,7 @@ export function buildDemoData(today: YMD): AppData {
     members: withMeta(members),
     incomes: withMeta(incomes),
     accounts: withMeta(accounts),
+    balanceSnapshots: withMeta(balanceSnapshots),
     transfers: withMeta(transfers),
     extraIncomes: withMeta(extraIncomes),
     adjustments: [],

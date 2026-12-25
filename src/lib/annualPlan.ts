@@ -1,5 +1,9 @@
-import { cashflowFor, inCycle, outflows, type CycleCashflow } from './budget'
-import { cycleInMonth, cycleOf, cycleRule, dayInMonth, nextBusinessDay, shiftCycle, toYMD, type Cycle } from './dates'
+import { addDays } from 'date-fns'
+import { balanceOn } from './balanceHistory'
+import { cashflowFor, cycleEvents, inCycle, type CycleCashflow, type Outflow } from './budget'
+import { buildFlows } from './core'
+import { cycleInMonth, cycleOf, cycleRule, fromYMD, shiftCycle, toYMD, type Cycle } from './dates'
+import { paymentDateOfMonth } from './resolveDates'
 import type { PaymentMethod, YMD } from './types'
 import type { AppData } from '../useData'
 
@@ -109,12 +113,26 @@ export interface PlanRow {
   cashflow: CycleCashflow
 }
 
+/** 年初時点の口座残高から求めた年の初めの繰越 */
+export interface AutoOpening {
+  /** 全口座の合計 */
+  amount: number
+  /** 年初（最初の給料サイクルの開始日の前日の終わり） */
+  date: YMD
+  accounts: { accountId: string; name: string; amount: number; snapshotDate: YMD }[]
+}
+
 export interface AnnualPlan {
   year: number
   rows: PlanRow[]
   /** カード支払予測の列にする支払い方法（クレジット） */
   cardMethods: PaymentMethod[]
+  /** 年の初めの繰越（使う値）。手入力があればそれ、なければ口座残高から求められるときだけその値、どちらもなければ 0 */
   opening: { actual: number; excl: number }
+  /** 繰越の元: manual=手入力 / auto=年初時点の口座残高 / none=分からないので 0（手入力を促す） */
+  openingSource: 'manual' | 'auto' | 'none'
+  /** 年初時点の口座残高から求めた繰越（分かるときだけ。手入力があっても参考に返す） */
+  autoOpening: AutoOpening | null
   summary: { income: number; payments: number; oneoff: number; closingActual: number; closingExcl: number }
 }
 
@@ -141,8 +159,10 @@ export function rivoSchedule(method: PaymentMethod): RivoPayment[] {
   for (let n = 0; balance > 0 && n < 600; n++) {
     const amount = Math.min(r.monthly, balance)
     balance -= amount
-    const date = toYMD(nextBusinessDay(dayInMonth(y, m0, method.paymentDay)))
-    out.push({ month: `${y}-${String(m0 + 1).padStart(2, '0')}`, date, amount, balanceAfter: balance })
+    const month = `${y}-${String(m0 + 1).padStart(2, '0')}`
+    // 名目の○月払い（month）と、休業日調整後の実際の引落日（date）は、他の支払いと同じ日付解決で求める
+    const { paymentDate: date } = paymentDateOfMonth(month, method)
+    out.push({ month, date, amount, balanceAfter: balance })
     m0++
     if (m0 > 11) {
       m0 = 0
@@ -152,8 +172,29 @@ export function rivoSchedule(method: PaymentMethod): RivoPayment[] {
   return out
 }
 
+/**
+ * 年初時点の口座残高から、年の初めの繰越を求める。分からなければ null。
+ * 年初 = 最初の給料サイクルの開始日の前日の終わり。全口座について、年初の前後 `OPENING_TOLERANCE_DAYS` 日以内の
+ * 残高の履歴があり、そこから年初までの入出金イベントを足し引きして求める（履歴の最新＝現在の残高をそのまま使わない）。
+ * 口座がない、または 1 つでも年初の近くの履歴がない口座があれば、分からない（手入力）。
+ */
+function openingFromBalances(data: AppData, first: Cycle, rule: ReturnType<typeof cycleRule>, flows: Outflow[]): AutoOpening | null {
+  const { accounts, balanceSnapshots, settings, members, incomes, extraIncomes, transfers, adjustments, prepayments } = data
+  if (accounts.length === 0) return null
+  const date = toYMD(addDays(fromYMD(first.start), -1))
+  const cycles = [shiftCycle(first, -1, rule), first]
+  const events = cycles.flatMap((c) => cycleEvents(cashflowFor(c, members, incomes, flows, settings, extraIncomes), accounts, settings, transfers, adjustments, prepayments))
+  const parts: AutoOpening['accounts'] = []
+  for (const a of accounts) {
+    const b = balanceOn(a, date, balanceSnapshots, events)
+    if (!b) return null
+    parts.push({ accountId: a.id!, name: a.name, amount: b.amount, snapshotDate: b.snapshotDate })
+  }
+  return { amount: parts.reduce((s, p) => s + p.amount, 0), date, accounts: parts }
+}
+
 export function buildAnnualPlan(data: AppData, year: number, today: YMD): AnnualPlan {
-  const { settings, members, incomes, methods, fixedCosts, transactions, planned, extraIncomes } = data
+  const { settings, members, incomes, methods, extraIncomes } = data
   const rule = cycleRule(settings)
   const current = cycleOf(today, rule)
   const cyclesOfYear = Array.from({ length: 12 }, (_, m0) => ({ m0, cycle: cycleInMonth(year, m0, rule) }))
@@ -162,7 +203,7 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
   // クレジットは利用の翌月以降に引き落とされるので、年初の給料サイクルに引き落とされる、前年末の（最大2サイクル前の）利用分も含める
   const first = cyclesOfYear[0].cycle
   const estimateCycles = [shiftCycle(first, -2, rule), shiftCycle(first, -1, rule), ...cyclesOfYear.map((c) => c.cycle)].filter((c) => kindOf(c) !== 'past')
-  const flows = outflows(today, methods, transactions, fixedCosts, estimateCycles, planned)
+  const flows = buildFlows(data, today, estimateCycles)
 
   const toItem = (o: (typeof flows)[number], it: (typeof flows)[number]['items'][number]): PlanItem => ({
     date: it.date,
@@ -188,7 +229,11 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
   const cardMethods = methods.filter((m) => m.kind === 'credit' && !m.virtual)
   const recent = [1, 2, 3].map((n) => shiftCycle(current, -n, rule))
   const overrides = settings.annualPlan?.cardOverrides ?? {}
-  const opening = settings.annualPlan?.openings?.[String(year)] ?? { actual: 0, excl: 0 }
+  // 年の初めの繰越: 手入力があればそれを使う。なければ、年初時点の口座残高が分かるときだけ自動で求める（現在の残高をそのまま使わない）
+  const manual = settings.annualPlan?.openings?.[String(year)]
+  const autoOpening = openingFromBalances(data, cyclesOfYear[0].cycle, rule, flows)
+  const opening = manual ?? (autoOpening ? { actual: autoOpening.amount, excl: autoOpening.amount } : { actual: 0, excl: 0 })
+  const openingSource: AnnualPlan['openingSource'] = manual ? 'manual' : autoOpening ? 'auto' : 'none'
 
   let carryActual = opening.actual
   let carryExcl = opening.excl
@@ -326,6 +371,8 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
     rows,
     cardMethods,
     opening,
+    openingSource,
+    autoOpening,
     summary: {
       income: sumRows((r) => r.income),
       payments: sumRows((r) => r.total),
@@ -337,5 +384,4 @@ export function buildAnnualPlan(data: AppData, year: number, today: YMD): Annual
 }
 
 /** その年の年が始まる給料サイクルの、今日から見た位置（今日を含む行の番号。年外なら -1） */
-export const currentRowIndex = (plan: AnnualPlan) => plan.rows.findIndex((r) => r.kind === 'current')
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { billingOf } from './billing'
+import { billingOf } from './testSupport'
 import { CARD_PRESETS, describeSchedule } from './cardPresets'
 import type { PaymentMethod } from './types'
 

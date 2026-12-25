@@ -54,7 +54,7 @@ h1, h2, p { margin: 0; }
 .app-header { padding: calc(14px + env(safe-area-inset-top)) 16px 8px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
 .app-header h1 { font-size: 20px; flex: 1 1 auto; min-width: 0; }
 .app-main { padding: 0 16px 24px; }
-.home, .history, .settings { display: flex; flex-direction: column; gap: 12px; }
+.home, .history, .settings, .payments, .plan { display: flex; flex-direction: column; gap: 12px; }
 
 .card { background: var(--surface); border-radius: 14px; padding: 16px; box-shadow: var(--shadow); }
 .card h2 { font-size: 16px; font-weight: 700; margin-bottom: 10px; line-height: 1.4; }
@@ -171,12 +171,43 @@ input, select { width: 100%; min-height: 44px; padding: 9px 10px; border: 1px so
 .sheet-actions { position: sticky; bottom: 0; z-index: 2; display: flex; gap: 8px; margin: 16px -16px 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--border); }
 .sheet > :last-child:not(.sheet-actions) { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
 
+/* 5タブ・明細の検索と取り込み・支払い・計画・設定の移動した機能 */
+.search-input { margin-bottom: 8px; }
+.import-btn { margin: 0 0 8px; width: 100%; }
+.plan-nav { padding: 2px 0; }
+.need-list li { align-items: flex-start; gap: 8px; }
+.need-list .link-btn { flex: none; }
+.bulk-delete { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.bulk-delete h3 { font-size: 15px; margin-bottom: 4px; }
+.bulk-delete .btn { margin-top: 12px; }
+.advanced { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.advanced > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 600; font-size: 14px; color: var(--muted); }
+.advanced[open] > summary { margin-bottom: 4px; }
+.moved-note { margin-top: 14px; line-height: 1.8; }
+.recon-head { font-size: 15px; margin: 18px 0 4px; }
+.recon-toggle { margin: 8px 0 4px; }
+.hist-actions { display: flex; gap: 14px; flex: none; align-items: center; }
+.balance-history .list li { gap: 10px; }
+
+/* ホームの最初の3数字 */
+.key-numbers { display: flex; flex-direction: column; gap: 16px; }
+.key-block + .key-block { padding-top: 14px; border-top: 1px solid var(--border); }
+.key-block h2 { margin-bottom: 4px; }
+.key-amount { font-size: 36px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1.25; }
+.key-amount.neg { color: var(--neg); }
+.key-amount-sm { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.key-fresh { margin-top: 6px; }
+.key-warn { margin-top: 8px; line-height: 1.6; }
+.key-ok { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--ok-soft); color: var(--ok-text); font-size: 14px; }
+.key-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 8px 0; }
+.key-list { margin-top: 6px; }
+
 /* PC: ホームを2カラムに */
 @media (min-width: 960px) {
   .app { max-width: 1040px; }
   .fab { right: max(24px, calc(50vw - 500px)); }
   .home { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
-  .home .hero { grid-column: 1 / -1; }
+  .home .hero, .home .key-numbers { grid-column: 1 / -1; }
   .sheet-backdrop { align-items: center; }
   .sheet { border-radius: 18px; }
   .sheet::before { display: none; }

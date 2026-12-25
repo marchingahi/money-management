@@ -7,7 +7,7 @@ import { useDemo } from '../demoMode'
 import { DemoNote } from './DemoNote'
 
 export interface BillInfo {
-  /** 請求を区別するキー（`outflowKey`） */
+  /** 請求を区別する安定したキー（`billKey`: 支払い方法 × 名目の○月払い） */
   billKey: string
   methodName: string
   paymentDate: string

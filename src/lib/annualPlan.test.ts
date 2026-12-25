@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { basisText, buildAnnualPlan, rivoSchedule } from './annualPlan'
 import { buildDemoData } from './demo'
+import { buildDrafts, parseStatement, planPaste } from './pasteImport'
 import type { AppData } from '../useData'
 import type { PaymentMethod, Transaction } from './types'
 
@@ -218,6 +219,21 @@ describe('リボ払い', () => {
     const excluded = make({ methods: [cash, c1, c2, c3, rivoCard(false)] })
     expect(row(excluded, '2026-12').rivo[0]).toMatchObject({ forecast: 30000, counted: 0, excluded: true })
     expect(row(excluded, '2026-12').revolving).toBe(0)
+  })
+})
+
+describe('リボ払いの集計行の取り込み', () => {
+  it('取り込んだ「リボ払いご利用分」は、年間計画のリボ予測と二重に数えない', () => {
+    const method = { ...c4, id: 'c4', name: 'エポスカード', revolving: { monthly: 30000, balance: 70000, startMonth: '2026-11' } } as PaymentMethod & { id: string }
+    const p = parseStatement('ショッピング　リボ払いご利用分\t25,000円\tうち手数料　8,873円')
+    const pl = planPaste(buildDrafts(p.rows, [], [], '2026-11'), method, [], p.newestFirst)
+    expect(pl.adds).toHaveLength(1)
+    const data = make({ methods: [cash, c1, c2, c3, method], transactions: pl.adds })
+    const nov = row(data, '2026-11')
+    // 取り込み済みの分（25,000円）だけを数え、設定からの予測（30,000円）は足さない
+    expect(nov.rivo[0]).toMatchObject({ actual: 25000, imported: true, counted: 0 })
+    expect(nov.revolving).toBe(25000)
+    expect(nov.cardVar).toBe(0)
   })
 })
 

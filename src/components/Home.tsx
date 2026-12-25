@@ -62,7 +62,9 @@ export function Home({ data, onEntry }: Props) {
           <p className="setup-note">「設定」で手取りの見込み額を入力すると、使える金額が表示されます。</p>
         ) : (
           <>
-            <p className="hero-label">今サイクルの予算（使った日で計算） あと使える額</p>
+            <p className="hero-label">
+              <span className="nowrap">今サイクルの予算（使った日で計算）</span> <span className="nowrap">あと使える額</span>
+            </p>
             <p className={`hero-amount ${s.remaining < 0 ? 'neg' : ''}`}>{yen(s.remaining)}</p>
             {s.perDay != null && (
               <p className="hero-sub">

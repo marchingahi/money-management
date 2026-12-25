@@ -161,7 +161,7 @@ function BonusSettings({ bonuses, onChange }: { bonuses: Bonus[]; onChange: (nex
       )}
       {bonuses.map((b) => (
         <div key={b.id} className="form-grid">
-          <label>
+          <label className="wide">
             名前
             <TextInput value={b.name} onCommit={(v) => patch(b.id, { name: v })} />
           </label>
@@ -402,11 +402,37 @@ export function SettingsView({ data }: { data: AppData }) {
     }
   }
 
+  // 長い画面なので、項目へ移動できるようにする（データ・同期はデモ表示中は出さない）
+  const sections: [string, string][] = [
+    ...(demo ? [] : ([['set-sync', '同期']] as [string, string][])),
+    ['set-home', '家計'],
+    ['set-account', '口座'],
+    ['set-income', '収入'],
+    ['set-method', '支払い方法'],
+    ['set-fixed', '固定費'],
+    ...(demo ? [] : ([['set-data', 'データ']] as [string, string][])),
+  ]
+  const jump = (id: string) => {
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    document.getElementById(id)?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+  }
+
   return (
     <div className="settings">
+      <nav className="settings-nav" aria-label="設定の項目">
+        {sections.map(([id, label]) => (
+          <button key={id} type="button" className="chip" onClick={() => jump(id)}>
+            {label}
+          </button>
+        ))}
+      </nav>
       {/* デモ表示中は、ログイン中のメールアドレスやバックアップ（実データ）を出さない */}
-      {!demo && <SyncSection />}
-      <section className="card">
+      {!demo && (
+        <div id="set-sync">
+          <SyncSection />
+        </div>
+      )}
+      <section className="card" id="set-home">
         <h2>家計</h2>
         <div className="form-grid">
           <label>
@@ -420,7 +446,7 @@ export function SettingsView({ data }: { data: AppData }) {
             先取り貯金（月額）
             <NumInput value={settings.savings} onCommit={(v) => repo.update('settings', 'main', { savings: v })} />
           </label>
-          <label>
+          <label className="wide">
             今サイクルの予算に使う手取り
             <select
               value={settings.budgetIncome ?? 'next'}
@@ -432,7 +458,7 @@ export function SettingsView({ data }: { data: AppData }) {
               <option value="current">今回の給料（現金払いが中心）</option>
             </select>
           </label>
-          <label>
+          <label className="wide">
             給料ごとの残りの初期表示
             <select
               value={settings.cashflowInitial ?? 'current'}
@@ -445,7 +471,7 @@ export function SettingsView({ data }: { data: AppData }) {
             </select>
           </label>
           {accounts.length > 1 && (
-            <label>
+            <label className="wide">
               先取り貯金を出す口座
               <AccountSelect
                 accounts={accounts}
@@ -478,7 +504,7 @@ export function SettingsView({ data }: { data: AppData }) {
         </p>
       </section>
 
-      <section className="card">
+      <section className="card" id="set-account">
         <h2>口座</h2>
         <p className="muted small">
           給料が入る口座、カードが引き落とされる口座を登録します。残高はホーム画面の「給料ごとの残り」から入力します。給料や支払い方法ごとの口座は、それぞれの欄で選んでください（未指定なら一番上の口座）。
@@ -486,11 +512,11 @@ export function SettingsView({ data }: { data: AppData }) {
         {accounts.map((a) => (
           <div key={a.id} className="item">
             <div className="form-grid">
-              <label>
+              <label className="wide">
                 名前
                 <TextInput value={a.name} onCommit={(v) => repo.update('accounts', a.id, { name: v })} />
               </label>
-              <label>
+              <label className="wide">
                 名義
                 <select
                   value={a.ownerId ?? ''}
@@ -530,7 +556,7 @@ export function SettingsView({ data }: { data: AppData }) {
         </button>
       </section>
 
-      <section className="card">
+      <section className="card" id="set-income">
         <h2>収入（手取りの見込み）</h2>
         <p className="muted small">
           ここで設定した見込み額で予算を計算します。給与明細や振込額が分かったら、ホーム画面の金額をタップして実額を入力してください。変動がある場合は少し低めに設定しておくと安全です。
@@ -538,7 +564,7 @@ export function SettingsView({ data }: { data: AppData }) {
         {members.map((m) => (
           <div key={m.id} className="item">
             <div className="form-grid">
-              <label>
+              <label className="wide">
                 名前
                 <TextInput value={m.name} onCommit={(v) => repo.update('members', m.id, { name: v })} />
               </label>
@@ -547,7 +573,7 @@ export function SettingsView({ data }: { data: AppData }) {
                 <DaySelect value={m.payday} onChange={(v) => repo.update('members', m.id, { payday: v })} />
               </label>
               {accounts.length > 1 && (
-                <label>
+                <label className="wide">
                   振込口座
                   <AccountSelect
                     accounts={accounts}
@@ -628,7 +654,7 @@ export function SettingsView({ data }: { data: AppData }) {
         </button>
       </section>
 
-      <section className="card">
+      <section className="card" id="set-method">
         <h2>支払い方法</h2>
         <p className="muted small">締め日・支払日の「末日」は月の最終日として扱います。支払日が休業日なら翌営業日で計算します。タップすると詳細を編集できます。</p>
         <ul className="list">
@@ -651,7 +677,7 @@ export function SettingsView({ data }: { data: AppData }) {
                 {expanded && (
                   <li className="method-edit">
                     <div className="form-grid">
-                      <label>
+                      <label className="wide">
                         名前
                         <TextInput value={m.name} onCommit={(v) => repo.update('methods', m.id, { name: v })} />
                       </label>
@@ -668,7 +694,7 @@ export function SettingsView({ data }: { data: AppData }) {
                           ))}
                         </select>
                       </label>
-                      <label>
+                      <label className="wide">
                         名義
                         <select
                           value={m.ownerId ?? ''}
@@ -744,7 +770,7 @@ export function SettingsView({ data }: { data: AppData }) {
         )}
       </section>
 
-      <section className="card">
+      <section className="card" id="set-fixed">
         <h2>固定費</h2>
         <p className="muted small">
           光熱費など毎月金額が変わるものは見込み額を入れておき、請求が来たらホーム画面から実額を入力してください。引落口座を指定した固定費は、口座から引き落とされるものとして、利用日が土日・祝日なら翌営業日の引落になります。
@@ -752,7 +778,7 @@ export function SettingsView({ data }: { data: AppData }) {
         {fixedCosts.map((f) => (
           <div key={f.id} className="item">
             <div className="form-grid">
-              <label>
+              <label className="wide">
                 名前
                 <TextInput value={f.name} onCommit={(v) => repo.update('fixedCosts', f.id, { name: v })} />
               </label>
@@ -764,7 +790,7 @@ export function SettingsView({ data }: { data: AppData }) {
                 毎月の利用日
                 <DaySelect value={f.day} onChange={(v) => repo.update('fixedCosts', f.id, { day: v })} />
               </label>
-              <label>
+              <label className="wide">
                 支払い方法
                 <select
                   value={f.methodId}
@@ -778,7 +804,7 @@ export function SettingsView({ data }: { data: AppData }) {
                 </select>
               </label>
               {accounts.length > 0 && (
-                <label>
+                <label className="wide">
                   引落口座
                   <select
                     value={f.accountId ?? ''}
@@ -814,7 +840,7 @@ export function SettingsView({ data }: { data: AppData }) {
       </section>
 
       {!demo && (
-        <section className="card">
+        <section className="card" id="set-data">
           <h2>データ</h2>
           <p className="muted small">
             {dataNote(syncStatus)}

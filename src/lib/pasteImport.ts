@@ -13,7 +13,7 @@ import { FIXED_CATEGORY, type CatSource, type ClassRule, type FixedCost, type Na
  *
  * 三井住友カード（Olive）の Web 明細（タブ区切りの表）と、JCB カード W の明細（日付・店名・支払区分・金額の 4 行 1 組）も、
  * イオンカードの明細（店名・利用日・金額・支払回数・利用者の 5 行 1 組）、エポスカードの明細（タブ区切り）、
- * ルミネカードの明細（見出し・日付・金額が途中で改行されるタブ区切り）も、同じ貼り付け欄で自動判定して読み取る。
+ * ルミネカードの明細（見出し・日付・金額が途中で改行されるタブ区切り）、三井住友カードの確定請求明細（「B#」で始まるタブ区切り）も、同じ貼り付け欄で自動判定して読み取る。
  *
  * 貼り付けたテキストそのものは保存しない。ここでは解析と、取り込み内容の組み立てだけを行う。
  */
@@ -43,11 +43,15 @@ export interface PasteRow {
   beforeDiscount?: number
   /** ルミネカード: 海外利用の内容（海外利用・現地通貨額・通貨略称・換算レートの列に値があるとき） */
   overseas?: string
+  /** 三井住友カードの請求明細: ご利用金額（お支払い金額と違うときだけ。取り込む金額はお支払い金額） */
+  usedAmount?: number
 }
 
-export type PasteFormat = 'paypay' | 'smbc' | 'jcb' | 'aeon' | 'epos' | 'lumine'
+export type PasteFormat = 'paypay' | 'smbc' | 'smbcbill' | 'jcb' | 'aeon' | 'epos' | 'lumine'
 
 export interface PasteParse {
+  /** 三井住友カードの請求明細にある「お支払金額総合計」（明細のお支払い金額の合計と照らし合わせる） */
+  statedTotal?: number
   /** 自動判定した形式（PayPay カード: 3 行 1 組 / 三井住友カード: タブ区切りの表 / JCB・JAL: 4 行 1 組 / イオンカード: 5 行 1 組） */
   format: PasteFormat
   rows: PasteRow[]
@@ -189,6 +193,8 @@ function looksLikeAeon(text: string): boolean {
  */
 export function detectFormat(text: string): PasteFormat {
   const lines = text.split(/\r\n|\r|\n/).map((l) => l.normalize('NFKC'))
+  // 三井住友カードの確定請求明細: 「B#」で始まるタブ区切りの行、または見出し（今回回数・お支払い金額）がある
+  if (lines.some((l) => /^\s*B#/i.test(l)) || (squash(lines.join('')).includes('今回回数') && squash(lines.join('')).includes('お支払い金額'))) return 'smbcbill'
   // エポスカードは、取消明細の備考の次の行が日付だけになることがあり、JCB／JAL と見分けがつかないので、先に判定する
   if (looksLikeEpos(lines)) return 'epos'
   if (looksLikeLumine(lines)) return 'lumine'
@@ -455,8 +461,89 @@ function parseLumine(text: string): PasteParse {
   return { format: 'lumine', rows, unparsed, newestFirst }
 }
 
+const SMBC_BILL_HEADER = squash('ご利用日ご利用店名※ご利用金額支払区分今回回数お支払い金額（お支払い総額）（内手数料）備考現地通貨額略称換算レート換算日')
+
+/**
+ * 三井住友カードの確定請求明細。見出し（途中で改行されることがある）→ 利用者名・マスクされたカード番号の行 →
+ * 「B#」で始まるタブ区切りの明細（B#・利用日 yy/mm/dd・店名・ご利用金額・支払区分・今回回数・お支払い金額…）→ 「＜お支払金額総合計＞」。
+ * 取り込む金額は、その月に支払う「お支払い金額」。利用者名とカード番号の行は読み飛ばし、保存も表示もしない。
+ */
+function parseSmbcBill(text: string): PasteParse {
+  const rows: PasteRow[] = []
+  const unparsed: PasteParse['unparsed'] = []
+  let statedTotal: number | undefined
+  const lines = text.split(/\r\n|\r|\n/).map((raw, i) => ({ line: i + 1, raw })).filter((l) => l.raw.trim() !== '')
+  const isHeader = (raw: string) => {
+    const cells = raw.split('\t').map((c) => squash(c).replace(/※/g, '')).filter((c) => c !== '')
+    return cells.length > 0 && cells.every((c) => SMBC_BILL_HEADER.includes(c))
+  }
+  const isData = (raw: string) => /^B#/i.test(normalize(raw.split('\t')[0] ?? ''))
+  const isTotal = (raw: string) => raw.normalize('NFKC').includes('お支払金額総合計')
+  const hasCard = (raw: string) => new RegExp(CARD_NUMBER.source).test(raw.normalize('NFKC'))
+  // 利用者名・カード番号の行（番号の行と、その直前の名前だけの行）は読み飛ばす
+  const skip = new Set<number>()
+  lines.forEach((l, i) => {
+    // 明細の行（B#）は、カード番号が含まれていても読み飛ばさない（読めなければ、カード番号を伏せて「解析できなかった行」に出す）
+    if (!hasCard(l.raw) || isData(l.raw)) return
+    skip.add(i)
+    const prev = lines[i - 1]
+    if (prev && !isHeader(prev.raw) && !isData(prev.raw) && !isTotal(prev.raw) && !hasCard(prev.raw)) skip.add(i - 1)
+  })
+  const fail = (l: { line: number; raw: string }) => unparsed.push({ line: l.line, text: redactCard(l.raw.replace(/\t+/g, ' ').trim()) })
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]
+    if (skip.has(i)) continue
+    if (isTotal(l.raw)) {
+      const cells = l.raw.split('\t')
+      let v = cells.map((c) => parseAmountText(c)).find((x) => x != null)
+      // 合計が次の行にある場合
+      if (v == null && lines[i + 1] && !isData(lines[i + 1].raw)) {
+        v = lines[i + 1].raw.split('\t').map((c) => parseAmountText(c)).find((x) => x != null)
+        if (v != null) i++
+      }
+      if (v != null) statedTotal = v
+      else fail(l)
+      continue
+    }
+    if (isHeader(l.raw)) continue
+    if (!isData(l.raw)) {
+      fail(l)
+      continue
+    }
+    const cells = l.raw.split('\t')
+    const body = [normalize(cells[0]).replace(/^B#\s*/i, ''), ...cells.slice(1)]
+    if (body[0] === '') body.shift()
+    const dm = squash(body[0] ?? '').match(SMBC_DATE)
+    const store = (body[1] ?? '').trim()
+    const used = parseAmountText(body[2] ?? '')
+    const pay = parseAmountText(body[5] ?? '')
+    const [y, mo, d] = dm ? [2000 + Number(dm[1]), Number(dm[2]), Number(dm[3])] : [0, 0, 0]
+    if (!dm || mo < 1 || mo > 12 || d < 1 || d > new Date(y, mo, 0).getDate() || store === '' || pay == null) {
+      fail(l)
+      continue
+    }
+    // 支払区分・今回回数がどちらも 1 なら 1回払い。それ以外は、確認画面に支払区分と今回回数を出す
+    const kubun = squash(body[3] ?? '')
+    const count = squash(body[4] ?? '')
+    const payType = kubun === '1' && count === '1' ? '1回払い' : `支払区分 ${kubun || '—'}・今回回数 ${count || '—'}`
+    rows.push({
+      line: l.line,
+      store,
+      baseStore: store,
+      note: '',
+      date: `${y}-${pad(mo)}-${pad(d)}`,
+      amount: pay,
+      payType,
+      ...(used != null && used !== pay && { usedAmount: used }),
+    })
+  }
+  const newestFirst = rows.length < 2 || rows[0].date >= rows[rows.length - 1].date
+  return { format: 'smbcbill', rows, unparsed, newestFirst, ...(statedTotal != null && { statedTotal }) }
+}
+
 export function parseStatement(text: string): PasteParse {
   const format = detectFormat(text)
+  if (format === 'smbcbill') return parseSmbcBill(text)
   if (format === 'epos') return parseEpos(text)
   if (format === 'lumine') return parseLumine(text)
   if (format === 'aeon') return parseAeon(text)
@@ -561,6 +648,8 @@ export interface PasteDraft {
   detail?: string
   beforeDiscount?: number
   overseas?: string
+  /** 三井住友カードの請求明細: ご利用金額（お支払い金額と違うときだけ。取り込む金額はお支払い金額） */
+  usedAmount?: number
 }
 
 /** 支払区分が 1回払い 以外（空欄は通常の扱い） */
@@ -626,6 +715,7 @@ export function buildDrafts(
       ...(r.detail && { detail: r.detail }),
       ...(r.beforeDiscount != null && { beforeDiscount: r.beforeDiscount }),
       ...(r.overseas && { overseas: r.overseas }),
+      ...(r.usedAmount != null && { usedAmount: r.usedAmount }),
       caution: isInstallment(r.payType),
       // 分割・リボなどは、月ごとの請求額と違うことがあるので、確認して選ぶまで取り込まない
       ...(isInstallment(r.payType) && { include: false }),

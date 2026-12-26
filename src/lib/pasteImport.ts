@@ -49,6 +49,8 @@ export interface PasteRow {
   remark?: string
   /** エポスカード: お支払履歴照会の「リボ払いご利用分」の集計行（個別の明細ではない。利用日はなく、金額はその月のリボ支払い）。fee は「うち手数料」（金額に含まれる内訳） */
   rivoSummary?: { fee?: number }
+  /** JCB／JAL の年会費など、利用日が年月（yyyy/mm）だけの明細: その年月 'yyyy-MM'。date はその月の 1 日（確認画面で変えられる） */
+  usageMonth?: string
 }
 
 export type PasteFormat = 'paypay' | 'smbc' | 'smbcbill' | 'jcb' | 'aeon' | 'epos' | 'lumine'
@@ -137,7 +139,9 @@ const SMBC_MONTH = /^(\d{2})\/(\d{2})$/
 
 /** JCB の日付行（2026/12/21。後ろに（キャンセル日）などの括弧書きがあってもよい） */
 const JCB_DATE = /^(\d{4})\/(\d{1,2})\/(\d{1,2})(?:\((.*)\))?$/
-const JCB_HEADER_WORDS = new Set(['ご利用日', 'ご利用先など', '支払区分', 'ご利用金額'])
+const JCB_HEADER_WORDS = new Set(['ご利用日', 'ご利用先など', '支払区分', 'ご利用金額', '今回のお支払い金額'])
+/** 年会費などの利用日（年月だけ） */
+const JCB_MONTH = /^(\d{4})\/(\d{1,2})$/
 
 /** 解析できなかった行に出す文字から、カード番号（マスクされたものも含む）を取り除く */
 const CARD_NUMBER = /[\d*＊]{4}[-－ー][\d*＊]{4}[-－ー][\d*＊]{4}[-－ー][\d*＊]{4}/g
@@ -272,6 +276,10 @@ export function detectFormat(text: string): PasteFormat {
   if (looksLikeLumine(lines)) return 'lumine'
   if (lines.some((l) => /^\s*\d{2}\/\d{2}\/\d{2}\t/.test(l))) return 'smbc'
   if (lines.some((l) => JCB_DATE.test(squash(l)))) return 'jcb'
+  // 年会費の明細: 見出し（ご利用日／ご利用先など／支払区分／今回のお支払い金額）がある、または「yyyy/mm → 店名 → 金額」の並び
+  const sq = lines.map((l) => squash(l))
+  if (sq.includes('ご利用先など') && sq.includes('今回のお支払い金額')) return 'jcb'
+  if (sq.some((l, i) => JCB_MONTH.test(l) && i + 2 < sq.length && parseAmountLine(sq[i + 2]) != null)) return 'jcb'
   if (looksLikeAeon(text)) return 'aeon'
   return 'paypay'
 }
@@ -341,6 +349,21 @@ function parseJcb(text: string): PasteParse {
   }
   const rows: PasteRow[] = []
   const used = new Set<number>()
+  // 利用日が年月だけで、支払区分の行がない明細（年会費）: 「yyyy/mm → 店名 → 今回のお支払い金額」の 3 行 1 組。日付はその月の 1 日にする
+  const monthOf = (s: string) => {
+    const m = squash(s).match(JCB_MONTH)
+    if (!m) return undefined
+    const [y, mo] = [Number(m[1]), Number(m[2])]
+    return mo >= 1 && mo <= 12 ? { y, mo } : undefined
+  }
+  for (let i = 0; i + 2 < tokens.length; i++) {
+    const mm = monthOf(tokens[i].text)
+    const amt = parseAmountLine(tokens[i + 2].text)
+    const st = tokens[i + 1]
+    if (!mm || amt == null || [i, i + 1, i + 2].some((k) => used.has(k)) || dateOf(st.text) || monthOf(st.text) || parseAmountLine(st.text) != null) continue
+    rows.push({ line: tokens[i].line, store: st.raw, baseStore: st.raw, note: '', date: `${mm.y}-${pad(mm.mo)}-01`, amount: amt, usageMonth: `${mm.y}-${pad(mm.mo)}` })
+    ;[i, i + 1, i + 2].forEach((k) => used.add(k))
+  }
   for (let i = 0; i + 3 < tokens.length; i++) {
     if (used.has(i)) continue
     const dt = dateOf(tokens[i].text)
@@ -366,6 +389,7 @@ function parseJcb(text: string): PasteParse {
     .filter((_, i) => !used.has(i))
     .filter((t) => !JCB_HEADER_WORDS.has(squash(t.text)))
     .map((t) => ({ line: t.line, text: t.raw }))
+  rows.sort((a, b) => a.line - b.line)
   const newestFirst = rows.length < 2 || rows[0].date >= rows[rows.length - 1].date
   return { format: 'jcb', rows, unparsed, newestFirst }
 }
@@ -851,6 +875,8 @@ export interface PasteDraft {
   rivo?: { fee?: number }
   /** 利用日が、選んだ○月払いの 1 日の初期値のまま（○月払いを変えたら、日付もそれに合わせる） */
   dateAuto?: boolean
+  /** 利用日が年月だけの明細（年会費）: その年月。日付を直しても、再貼り付けの重複判定はこの年月で行う */
+  usageMonth?: string
 }
 
 /** 支払区分が 1回払い 以外（空欄は通常の扱い） */
@@ -919,6 +945,7 @@ export function buildDrafts(
       ...(r.usedAmount != null && { usedAmount: r.usedAmount }),
       ...(r.remark && { remark: r.remark }),
       ...(r.rivoSummary && { rivo: r.rivoSummary, dateAuto: true }),
+      ...(r.usageMonth && { usageMonth: r.usageMonth }),
       caution: isInstallment(r.payType),
       // 分割・リボなどは、月ごとの請求額と違うことがあるので、確認して選ぶまで取り込まない
       ...(isInstallment(r.payType) && { include: false }),
@@ -1082,7 +1109,11 @@ export function resolveDrafts(
       continue
     }
     // リボ支払いは、同じ支払い方法・○月払い・金額なら同じ明細（日付・メモを直しても、貼り直しで二重にならない）
-    const base = d.rivo ? `${PASTE_KEY_PREFIX}${methodId}|rivo|${d.paymentMonth}|${amount}` : pasteKeyBase(methodId, d.date, keyStore(d), amount)
+    const base = d.rivo
+      ? `${PASTE_KEY_PREFIX}${methodId}|rivo|${d.paymentMonth}|${amount}`
+      : d.usageMonth
+        ? `${PASTE_KEY_PREFIX}${methodId}|month:${d.usageMonth}|${storeKey(keyStore(d))}|${amount}`
+        : pasteKeyBase(methodId, d.date, keyStore(d), amount)
     const n = (seen.get(base) ?? 0) + 1
     seen.set(base, n)
     const importKey = `${base}#${n}`

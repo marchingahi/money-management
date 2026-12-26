@@ -6,6 +6,10 @@ import { cycleOf, cycleRule } from './dates'
 import { flattenStream } from './core'
 import { s1, TODAY } from './golden/scenarios'
 import {
+  applyPastedAmounts,
+  isShown,
+  pinKey,
+  searchItems,
   applyPaySlips,
   copyItems,
   defaultPayDate,
@@ -266,5 +270,64 @@ describe('給与明細: バックアップ・同期のテーブル', () => {
     expect(withSlips.paySlips).toEqual([s1])
     const old = backupToDataSet({ version: 2, exportedAt: 'x', members: [], incomes: [], accounts: [], methods: [], fixedCosts: [], transactions: [], settings: [] })
     expect(old.paySlips).toEqual([])
+  })
+})
+
+describe('給与明細: 入力画面で普段使う項目だけを見せる', () => {
+  const none = new Set<string>()
+  const base = () => {
+    let items = templateItems('self')
+    items = set(items, '本給', 300000)
+    items = set(items, '所得税', 8000)
+    items = set(items, '勤務日数', 20)
+    return items
+  }
+  it('最初は、金額がある項目だけを見せる（空欄・0円と、勤怠・その他情報は折りたたむ）', () => {
+    const items = base()
+    const shown = items.filter((i) => isShown(i, none, none)).map((i) => i.name)
+    expect(shown).toEqual(['本給', '所得税'])
+    expect(items.filter((i) => !isShown(i, none, none)).length).toBe(items.length - 2)
+    // 勤怠・その他情報は、金額があっても最初は折りたたむ
+    expect(isShown(items.find((i) => i.name === '勤務日数')!, none, none)).toBe(false)
+  })
+  it('前回コピーでも、金額があった項目だけを最初に見せ、空欄の項目は残る（保存しても消えない）', () => {
+    const prev = slip({ memberId: 'p-1', payDate: '2026-10-25', items: base() })
+    const copied = copyItems(prev.items)
+    expect(copied.filter((i) => isShown(i, none, none))).toHaveLength(2)
+    expect(copied).toHaveLength(prev.items.length)
+    expect(slipTotals(copied)).toEqual(slipTotals(prev.items))
+  })
+  it('「いつも表示」にした項目と、入力中に触れた項目は、0円でも見せる', () => {
+    const items = base()
+    const house = items.find((i) => i.name === '住宅手当')!
+    expect(isShown(house, new Set([pinKey(house)]), none)).toBe(true)
+    expect(isShown(house, none, new Set([house.id]))).toBe(true)
+    const days = items.find((i) => i.name === '勤務日数')!
+    expect(isShown(days, new Set([pinKey(days)]), none)).toBe(true)
+  })
+  it('項目名で検索できる（空白・全角半角・大文字小文字を無視）', () => {
+    const items = templateItems('spouse')
+    expect(searchItems(items, '健康').map((i) => i.name)).toContain('健康保険料')
+    expect(searchItems(items, '組合控除１').map((i) => i.name)).toContain('組合控除1等')
+    expect(searchItems(items, '  ')).toEqual([])
+    expect(searchItems(items, 'ほげ')).toEqual([])
+  })
+  it('「項目名 金額」の貼り付けで、既存の項目に金額を入れる', () => {
+    const items = templateItems('self')
+    const r = applyPastedAmounts(items, '本給 300,000\n所得税\t-8,000\n住宅手当：¥12,000円\n健康保険料　15000\nそんな項目 100\n金額なし')
+    const get = (n: string) => r.items.find((i) => i.name === n)!.amount
+    expect(get('本給')).toBe(300000)
+    expect(get('所得税')).toBe(-8000)
+    expect(get('住宅手当')).toBe(12000)
+    expect(get('健康保険料')).toBe(15000)
+    expect(r.matched).toHaveLength(4)
+    expect(r.unmatched).toEqual(['そんな項目 100', '金額なし'])
+    expect(r.items).toHaveLength(items.length) // 項目は増減しない
+  })
+  it('「いつも表示」は対象者（メンバー）に保存され、バックアップにも入る', () => {
+    const ms = [{ id: 'p-1', name: '自分', paySlipPinned: ['pay:住宅手当'] }, { id: 'p-2', name: '妻', paySlipPinned: ['pay:役割基礎給'] }]
+    const b = backupToDataSet({ version: 2, exportedAt: 'x', members: ms, incomes: [], accounts: [], methods: [], fixedCosts: [], transactions: [], settings: [] })
+    expect(b.members.map((m) => m.paySlipPinned)).toEqual([['pay:住宅手当'], ['pay:役割基礎給']])
+    expect(pinKey({ section: 'pay', name: ' 住宅手当 ' })).toBe('pay:住宅手当')
   })
 })

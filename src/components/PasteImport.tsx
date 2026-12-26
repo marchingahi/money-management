@@ -54,7 +54,7 @@ const FORMAT_LABEL: Record<PasteFormat, string> = {
   paypay: 'PayPayカード形式（店名・利用日・金額の3行1組）',
   smbc: '三井住友カード形式',
   smbcbill: '三井住友カード請求明細形式',
-  jcb: 'JCB／JALカード形式（利用日・店名・支払区分・金額の4行1組）',
+  jcb: 'JCB／JALカード形式（利用日・店名・支払区分・金額の4行1組。年会費は、年月・店名・金額の3行1組）',
   aeon: 'イオンカード形式（店名・利用日・金額・支払回数・利用者の5行1組）',
   epos: 'エポスカード形式',
   lumine: 'ルミネカード形式',

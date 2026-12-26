@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { nominalPaymentMonth } from './resolveDates'
 import { UNCATEGORIZED } from './excelImport'
 import { entryPaymentMonth } from './billing'
 import { billingOf, defaultPaymentMonth } from './testSupport'
@@ -1834,5 +1835,55 @@ describe('エポスカード「お支払履歴照会」: リボ払いの集計�
     expect(p.rows).toHaveLength(1)
     expect(p.rows[0].rivoSummary).toBeUndefined()
     expect(p.rows[0].date).toBe('2026-12-06')
+  })
+})
+
+describe('JALカードの年会費（利用日が年月だけ・支払区分なし）', () => {
+  const TEXT = ['ご利用日', 'ご利用先など', '支払区分', '今回のお支払い金額', '2026/12', 'ショッピングマイル・プレミアム年会費', '4,950円', '', '2026/12', 'ＪＡＬカード年会費', '2,200円'].join('\n')
+  const jal = { id: 'jal', name: 'JALカード', kind: 'credit', closingDay: 15, paymentDay: 10, monthOffset: 1 } as PaymentMethod
+  const planFor = (text: string, existing: (Transaction & { id: string })[] = [], month?: string) => {
+    const p = parseStatement(text)
+    return { p, plan: planPaste(buildDrafts(p.rows, existing, [], month), jal, existing, p.newestFirst), drafts: buildDrafts(p.rows, existing, [], month) }
+  }
+
+  it('見出しから JCB／JAL 形式と判定し、年会費2件を読む（PayPay形式にならない）', () => {
+    expect(detectFormat(TEXT)).toBe('jcb')
+    const p = parseStatement(TEXT)
+    expect(p.format).toBe('jcb')
+    expect(p.unparsed).toEqual([])
+    expect(p.rows.map((r) => [r.date, r.store, r.amount, r.payType])).toEqual([
+      ['2026-12-01', 'ショッピングマイル・プレミアム年会費', 4950, undefined],
+      ['2026-12-01', 'ＪＡＬカード年会費', 2200, undefined],
+    ])
+  })
+  it('見出しがなくても、「年月 → 店名 → 金額」の並びで判定する', () => {
+    const t = TEXT.split('\n').slice(4).join('\n')
+    expect(detectFormat(t)).toBe('jcb')
+    expect(parseStatement(t).rows).toHaveLength(2)
+  })
+  it('確認画面: 2件・合計7,150円。日付は1日（変更可）。支払区分なしでも注意扱いにならない', () => {
+    const { plan, drafts } = planFor(TEXT)
+    expect(plan.adds).toHaveLength(2)
+    expect(plan.counts.total).toBe(7150)
+    expect(drafts.every((d) => !d.caution && d.date === '2026-12-01')).toBe(true)
+    expect(plan.adds[0].importKey).toContain('month:2026-12')
+  })
+  it('○月払い: 選んだ月を使う。未選択なら利用年月（1日）から、支払い方法の締め日・引落日で計算する', () => {
+    expect(planFor(TEXT, [], '2027-02').plan.adds.every((a) => a.paymentMonth === '2027-02')).toBe(true)
+    const { plan } = planFor(TEXT)
+    expect(plan.adds.every((a) => a.paymentMonth == null)).toBe(true) // 未指定 = 日付から計算
+    expect(nominalPaymentMonth('2026-12-01', jal)).toBe('2027-01') // 12/15 締め → 翌月10日払い
+  })
+  it('再貼り付けでは、日付を直していても二重登録しない', () => {
+    const first = planFor(TEXT).plan.adds.map((a) => ({ ...a, date: '2026-12-15' })) as (Transaction & { id: string })[]
+    const again = planFor(TEXT, first)
+    expect(again.plan.adds).toHaveLength(0)
+    expect(again.plan.counts.duplicate).toBe(2)
+  })
+  it('通常の4行形式は変わらない', () => {
+    const p = parseStatement('2026/12/22\n店名A\n1回払い\n1,200円')
+    expect(p.format).toBe('jcb')
+    expect(p.rows[0]).toMatchObject({ date: '2026-12-22', store: '店名A', amount: 1200, payType: '1回払い' })
+    expect(p.rows[0].usageMonth).toBeUndefined()
   })
 })
